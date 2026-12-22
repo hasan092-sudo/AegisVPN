@@ -1,0 +1,129 @@
+package com.shahriar.vpn;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.VpnService;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.IBinder;
+
+/**
+ * Auto-connect on untrusted Wi-Fi, pause on trusted Wi-Fi.
+ * Reading the SSID needs location permission on modern Android; without it
+ * the SSID is unknown and we treat the network as untrusted (fail-safe:
+ * VPN connects rather than staying off).
+ */
+public final class WifiMonitorService extends Service {
+    private ConnectivityManager.NetworkCallback callback;
+    private String lastSsid = null;
+
+    public static void sync(Context ctx) {
+        Intent i = new Intent(ctx, WifiMonitorService.class);
+        try {
+            if (new AppSettings(ctx).autoWifi()) {
+                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
+                else ctx.startService(i);
+            } else {
+                ctx.stopService(i);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    public static String currentSsid(Context ctx) {
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return null;
+            WifiInfo info = wm.getConnectionInfo();
+            if (info == null) return null;
+            String ssid = info.getSSID();
+            if (ssid == null || ssid.contains("<unknown")) return null;
+            return ssid.replace("\"", "");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        startForeground(9, notification());
+        if (callback == null) {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            callback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { evaluate(); }
+                @Override public void onCapabilitiesChanged(Network network,
+                        NetworkCapabilities caps) { evaluate(); }
+                @Override public void onLost(Network network) { lastSsid = null; }
+            };
+            try {
+                cm.registerNetworkCallback(new NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback);
+            } catch (Exception ignored) { }
+        }
+        evaluate();
+        return START_STICKY;
+    }
+
+    private synchronized void evaluate() {
+        AppSettings settings = new AppSettings(this);
+        if (!settings.autoWifi()) return;
+        String ssid = currentSsid(this);
+        if (ssid != null && ssid.equals(lastSsid)) return;
+        lastSsid = ssid;
+        VpnController ctl = VpnController.get(this);
+        boolean trusted = Logic.isTrustedSsid(ssid, settings.trustedSsids());
+        if (trusted) {
+            if (ctl.isTunnelUp()) {
+                AppLog.log(this, "Trusted Wi-Fi (" + ssid + ") — pausing VPN");
+                ctl.pauseForTrustedWifi();
+            }
+        } else {
+            if (!ctl.isTunnelUp() && VpnService.prepare(this) == null) {
+                ProfileStore store = new ProfileStore(this);
+                ProfileStore.Profile p = store.byId(store.activeId());
+                if (p != null) {
+                    AppLog.log(this, "Untrusted Wi-Fi ("
+                            + (ssid == null ? "unknown SSID" : ssid) + ") — auto-connecting");
+                    ctl.connect(p);
+                }
+            }
+        }
+    }
+
+    private Notification notification() {
+        String ch = "wifi_monitor";
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null && nm.getNotificationChannel(ch) == null)
+                nm.createNotificationChannel(new NotificationChannel(
+                        ch, "Auto Wi-Fi protection", NotificationManager.IMPORTANCE_LOW));
+        }
+        Notification.Builder nb = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, ch) : new Notification.Builder(this);
+        return nb.setContentTitle("Shahriar VPN — Auto Wi-Fi protection")
+                .setContentText("VPN auto-connects on untrusted Wi-Fi")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setOngoing(true)
+                .build();
+    }
+
+    @Override public void onDestroy() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && callback != null) cm.unregisterNetworkCallback(callback);
+        } catch (Exception ignored) { }
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}

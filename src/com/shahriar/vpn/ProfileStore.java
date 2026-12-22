@@ -1,0 +1,98 @@
+package com.shahriar.vpn;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+import java.io.FileInputStream;
+
+/** Profiles live only in app-private storage. Configs contain private keys. */
+public final class ProfileStore {
+    public static final class Profile {
+        public String id;        // internal tunnel name, e.g. shahriar1
+        public String name;      // display name
+        public String country;   // display label
+        public String conf;      // full wg-quick config text
+    }
+
+    private final File dir;
+    private final SharedPreferences prefs;
+
+    public ProfileStore(Context ctx) {
+        dir = new File(ctx.getFilesDir(), "profiles");
+        if (!dir.exists()) dir.mkdirs();
+        prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
+    }
+
+    public SharedPreferences prefs() { return prefs; }
+
+    public List<Profile> list() {
+        List<Profile> out = new ArrayList<>();
+        File[] files = dir.listFiles((d, n) -> n.endsWith(".conf"));
+        if (files == null) return out;
+        java.util.Arrays.sort(files);
+        for (File f : files) {
+            try {
+                Profile p = new Profile();
+                p.id = f.getName().replace(".conf", "");
+                p.conf = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+                Properties meta = new Properties();
+                File mf = new File(dir, p.id + ".meta");
+                if (mf.exists()) try (FileInputStream in = new FileInputStream(mf)) { meta.load(in); }
+                p.name = meta.getProperty("name", p.id);
+                p.country = meta.getProperty("country", "");
+                out.add(p);
+            } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    public Profile add(String name, String country, String conf) throws Exception {
+        int n = prefs.getInt("counter", 0) + 1;
+        prefs.edit().putInt("counter", n).apply();
+        Profile p = new Profile();
+        p.id = Logic.tunnelId(n);
+        p.name = name; p.country = country; p.conf = conf;
+        save(p);
+        return p;
+    }
+
+    public void save(Profile p) throws Exception {
+        write(new File(dir, p.id + ".conf"), p.conf);
+        Properties meta = new Properties();
+        meta.setProperty("name", p.name == null ? p.id : p.name);
+        meta.setProperty("country", p.country == null ? "" : p.country);
+        try (FileOutputStream out = new FileOutputStream(new File(dir, p.id + ".meta"))) {
+            meta.store(out, "Shahriar VPN profile");
+        }
+    }
+
+    public void delete(Profile p) {
+        new File(dir, p.id + ".conf").delete();
+        new File(dir, p.id + ".meta").delete();
+        if (p.id.equals(activeId())) prefs.edit().remove("active").apply();
+    }
+
+    public String activeId() { return prefs.getString("active", null); }
+    public void setActive(String id) { prefs.edit().putString("active", id).apply(); }
+
+    public Profile byId(String id) {
+        if (id == null) return null;
+        for (Profile p : list()) if (p.id.equals(id)) return p;
+        return null;
+    }
+
+    private static void write(File f, String text) throws Exception {
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+        f.setReadable(false, false); f.setReadable(true, true);
+        f.setWritable(false, false); f.setWritable(true, true);
+    }
+}

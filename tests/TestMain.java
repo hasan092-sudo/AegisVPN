@@ -1,0 +1,107 @@
+package com.shahriar.vpn;
+
+import com.wireguard.config.Config;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+
+public final class TestMain {
+    static int passed = 0;
+    static void check(boolean cond, String name) {
+        if (!cond) throw new AssertionError("FAIL: " + name);
+        passed++; System.out.println("ok - " + name);
+    }
+
+    // Sample shaped like a Proton free WireGuard download (keys are dummies).
+    static final String CONF =
+            "[Interface]\n"
+            + "PrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n"
+            + "Address = 10.2.0.2/32\n"
+            + "DNS = 10.2.0.1\n\n"
+            + "[Peer]\n"
+            + "PublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\n"
+            + "AllowedIPs = 0.0.0.0/0, ::/0\n"
+            + "Endpoint = sg-free-01.protonvpn.net:51820\n"
+            + "PersistentKeepalive = 25\n";
+
+    public static void main(String[] args) throws Exception {
+        // Kill switch: fail-closed truth table
+        check(Logic.killAction(true, false, false) == Logic.KillAction.BLOCK_TRAFFIC,
+                "kill on + tunnel down = block");
+        check(Logic.killAction(true, true, false) == Logic.KillAction.NONE,
+                "kill on + tunnel up = normal");
+        check(Logic.killAction(false, false, false) == Logic.KillAction.NONE,
+                "kill off + tunnel down = normal (user choice)");
+        check(Logic.killAction(true, false, true) == Logic.KillAction.UNBLOCK,
+                "explicit disarm unblocks");
+        check(Logic.killAction(false, false, true) == Logic.KillAction.UNBLOCK,
+                "disarm always unblocks");
+
+        // Config recognition + extraction
+        check(Logic.looksLikeWireGuardConfig(CONF), "proton-like conf recognized");
+        check(!Logic.looksLikeWireGuardConfig("hello world"), "junk rejected");
+        check(!Logic.looksLikeWireGuardConfig(null), "null rejected");
+        check("sg-free-01.protonvpn.net:51820".equals(Logic.configValue(CONF, "Endpoint")),
+                "endpoint extracted");
+        check("10.2.0.1".equals(Logic.configValue(CONF, "DNS")), "dns extracted");
+
+        // Official WireGuard parser accepts the sample (real library, not a stub)
+        Config c = Config.parse(new ByteArrayInputStream(CONF.getBytes(StandardCharsets.UTF_8)));
+        check(c.getPeers().size() == 1, "wireguard parser: one peer");
+        check(c.getInterface().getDnsServers().size() == 1, "wireguard parser: dns parsed");
+
+        // Split tunnel rewrite round-trips through the real parser
+        String split = Logic.withExcludedApps(CONF, Arrays.asList("com.example.bank", "org.test.app"));
+        check(Logic.excludedApps(split).size() == 2, "excluded apps written");
+        Config c2 = Config.parse(new ByteArrayInputStream(split.getBytes(StandardCharsets.UTF_8)));
+        check(c2.getInterface().getExcludedApplications().contains("com.example.bank"),
+                "wireguard parser sees excluded apps");
+        String cleared = Logic.withExcludedApps(split, Arrays.asList());
+        check(Logic.excludedApps(cleared).isEmpty(), "excluded apps cleared");
+        String replaced = Logic.withExcludedApps(split, Arrays.asList("com.only.one"));
+        check(Logic.excludedApps(replaced).equals(Arrays.asList("com.only.one")),
+                "excluded apps replaced, not duplicated");
+
+        // Formatting helpers
+        check("512 B".equals(Logic.formatBytes(512)), "bytes B");
+        check("1.5 KB".equals(Logic.formatBytes(1536)), "bytes KB");
+        check("1.0 GB".equals(Logic.formatBytes(1073741824L)), "bytes GB");
+        check(Logic.handshakeAge(0, 1000).contains("handshake"), "handshake never");
+        check(Logic.handshakeAge(1000, 3000).equals("just now"), "handshake just now");
+        check(Logic.handshakeAge(0, 0).length() > 0, "handshake text nonempty");
+
+        // Country guessing for labels
+        check("Singapore".equals(Logic.guessCountry("sg-free-01.protonvpn.net:51820")),
+                "guess singapore");
+        check("Japan".equals(Logic.guessCountry("jp-free-02.example:51820")), "guess japan");
+        check("".equals(Logic.guessCountry("203.0.113.7:51820")), "guess unknown empty");
+
+
+        // Settings application (DNS/MTU/keepalive/LAN/IPv6) via real parser
+        String tuned = Logic.applySettings(CONF, "94.140.14.14, 94.140.15.15", 1280, 25, false, true);
+        check("94.140.14.14, 94.140.15.15".equals(Logic.configValue(tuned, "DNS")), "dns override");
+        check("1280".equals(Logic.configValue(tuned, "MTU")), "mtu set");
+        check("25".equals(Logic.configValue(tuned, "PersistentKeepalive")), "keepalive set");
+        Config c3 = Config.parse(new ByteArrayInputStream(tuned.getBytes(StandardCharsets.UTF_8)));
+        check(c3.getInterface().getDnsServers().size() == 2, "parser sees adguard dns pair");
+        String lan = Logic.applySettings(CONF, "", 0, 0, true, true);
+        String allowed = Logic.configValue(lan, "AllowedIPs");
+        check(allowed != null && allowed.contains("::/0") && !allowed.startsWith("0.0.0.0/0"),
+                "lan bypass routes + ipv6 block");
+        Config c4 = Config.parse(new ByteArrayInputStream(lan.getBytes(StandardCharsets.UTF_8)));
+        check(c4.getPeers().get(0).getAllowedIps().size() > 10, "parser sees lan bypass routes");
+        String noV6 = Logic.applySettings(
+                CONF.replace("0.0.0.0/0, ::/0", "0.0.0.0/0"), "", 0, 0, false, true);
+        check(Logic.configValue(noV6, "AllowedIPs").contains("::/0"), "ipv6 forced into tunnel");
+        String untouched = Logic.applySettings(CONF, "", 0, 0, false, false);
+        check("10.2.0.1".equals(Logic.configValue(untouched, "DNS")), "defaults untouched");
+
+        // Trusted Wi-Fi matching
+        check(Logic.isTrustedSsid("\"HomeWifi\"", Arrays.asList("HomeWifi")), "trusted ssid quoted");
+        check(!Logic.isTrustedSsid("CafeWifi", Arrays.asList("HomeWifi")), "untrusted ssid");
+        check(!Logic.isTrustedSsid(null, Arrays.asList("HomeWifi")), "null ssid untrusted");
+        System.out.println("ALL " + passed + " TESTS PASSED");
+    }
+}

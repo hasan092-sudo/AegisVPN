@@ -1,0 +1,62 @@
+package com.shahriar.vpn;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/** User settings applied to the profile config at connect time. */
+public final class AppSettings {
+    public static final String[] DNS_NAMES = {
+            "Profile default", "Cloudflare (1.1.1.1)", "Google (8.8.8.8)",
+            "AdGuard — blocks ads/trackers (94.140.14.14)", "Quad9 (9.9.9.9)"};
+    public static final String[] DNS_VALUES = {
+            "", "1.1.1.1, 1.0.0.1", "8.8.8.8, 8.8.4.4",
+            "94.140.14.14, 94.140.15.15", "9.9.9.9, 149.112.112.112"};
+
+    private final SharedPreferences prefs;
+
+    public AppSettings(Context ctx) {
+        prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
+    }
+
+    public int dnsIndex() { return prefs.getInt("dns_index", 0); }
+    public void setDnsIndex(int i) { prefs.edit().putInt("dns_index", i).apply(); }
+    public String dnsValue() {
+        int i = dnsIndex();
+        return (i >= 0 && i < DNS_VALUES.length) ? DNS_VALUES[i] : "";
+    }
+
+    public int mtu() { return prefs.getInt("mtu", 0); }
+    public void setMtu(int v) { prefs.edit().putInt("mtu", v).apply(); }
+    public int keepalive() { return prefs.getInt("keepalive", 0); }
+    public void setKeepalive(int v) { prefs.edit().putInt("keepalive", v).apply(); }
+
+    public boolean lanBypass() { return prefs.getBoolean("lan_bypass", false); }
+    public void setLanBypass(boolean b) { prefs.edit().putBoolean("lan_bypass", b).apply(); }
+    public boolean blockIpv6() { return prefs.getBoolean("block_ipv6", true); }
+    public void setBlockIpv6(boolean b) { prefs.edit().putBoolean("block_ipv6", b).apply(); }
+
+    public boolean autoWifi() { return prefs.getBoolean("auto_wifi", false); }
+    public void setAutoWifi(boolean b) { prefs.edit().putBoolean("auto_wifi", b).apply(); }
+
+    public Set<String> trustedSsids() {
+        return new HashSet<>(prefs.getStringSet("trusted_ssids", new HashSet<>()));
+    }
+    public void setTrustedSsids(Set<String> s) {
+        prefs.edit().putStringSet("trusted_ssids", new HashSet<>(s)).apply();
+    }
+
+    public String applyTo(String conf) {
+        return Logic.applySettings(conf, dnsValue(), mtu(), keepalive(),
+                lanBypass(), blockIpv6());
+    }
+
+    public static String joinSsids(Set<String> s) {
+        String[] a = s.toArray(new String[0]);
+        Arrays.sort(a);
+        return String.join(", ", a);
+    }
+}
