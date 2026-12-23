@@ -65,7 +65,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.1 — premium redesign.
+ * Shahriar VPN v1.2 — obsidian identity redesign.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
@@ -93,7 +93,7 @@ public final class MainActivity extends Activity {
     private TextView statDown, statUp, statSession, statHandshake;
     private LinearLayout homeProfiles, killBanner;
     private Ui.ToggleView killToggle;
-    private TextView killState, alwaysOnText;
+    private TextView killState, alwaysOnText, healthText;
     // Profiles refs
     private LinearLayout profileList;
     private final Map<String, TextView> pingViews = new HashMap<>();
@@ -161,6 +161,9 @@ public final class MainActivity extends Activity {
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setBackgroundColor(Ui.NAV_BG);
+        navBar.setBackground(new android.graphics.drawable.GradientDrawable() {{
+            setColor(Ui.NAV_BG); setStroke(Math.max(1, dp(1) / 2), Ui.STROKE);
+        }});
         navBar.setPadding(dp(10), dp(8), dp(10), dp(14));
         navBar.setElevation(dp(12));
         for (int i = 0; i < 4; i++) {
@@ -181,6 +184,20 @@ public final class MainActivity extends Activity {
         col.addView(navBar, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
         selectTab(0);
+        // brief identity splash, fades out
+        LinearLayout splash = new LinearLayout(this);
+        splash.setOrientation(LinearLayout.VERTICAL);
+        splash.setGravity(Gravity.CENTER);
+        splash.setBackgroundColor(Ui.BG);
+        splash.addView(new Ui.LogoView(this), new LinearLayout.LayoutParams(dp(104), dp(104)));
+        TextView splashName = tv("Shahriar VPN", 20, Ui.TEXT, true);
+        splashName.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams snp = new LinearLayout.LayoutParams(-2, -2);
+        snp.setMargins(0, dp(16), 0, 0);
+        splash.addView(splashName, snp);
+        root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
+        splash.animate().alpha(0f).setStartDelay(650).setDuration(420)
+                .withEndAction(() -> root.removeView(splash)).start();
     }
 
     private void selectTab(int idx) {
@@ -189,7 +206,7 @@ public final class MainActivity extends Activity {
             LinearLayout item = (LinearLayout) navItems.get(i);
             boolean sel = i == idx;
             item.setBackground(sel ? Ui.rounded(this,
-                    Ui.dark ? 0xFF1B2C4E : 0xFFDCEBFD, 18) : null);
+                    Ui.dark ? 0xFF1A1D2E : 0xFFECEBFF, 16) : null);
             ((Ui.IconView) item.getChildAt(0)).setColor(sel ? Ui.ACCENT : Ui.MUTED);
             TextView label = (TextView) item.getChildAt(1);
             label.setTextColor(sel ? Ui.TEXT : Ui.MUTED);
@@ -210,7 +227,7 @@ public final class MainActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(26), dp(20), dp(28));
+        root.setPadding(dp(22), dp(30), dp(22), dp(48));
         scroll.addView(root);
         outRoot[0] = root;
         return scroll;
@@ -336,22 +353,24 @@ public final class MainActivity extends Activity {
         LinearLayout root = holder[0];
 
         LinearLayout head = rowOf(root);
+        head.addView(new Ui.LogoView(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView brand = tv("SHAHRIAR VPN", 13, Ui.ACCENT, true);
-        brand.setLetterSpacing(0.22f);
+        titles.setPadding(dp(13), 0, 0, 0);
+        TextView brand = tv("Shahriar VPN", 19, Ui.TEXT, true);
+        brand.setLetterSpacing(0.01f);
         titles.addView(brand);
-        titles.addView(tv("Your connection,\nyour rules.", 29, Ui.TEXT, true));
+        titles.addView(tv("Private by design", 12.5f, Ui.MUTED, false));
         head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView pro = tv("PREMIUM", 11, Ui.ON_ACCENT, true);
-        pro.setLetterSpacing(0.14f);
-        pro.setPadding(dp(12), dp(6), dp(12), dp(6));
-        pro.setBackground(Ui.gradientPill(this, Ui.AMBER, 0xFFFF8A5C, 20));
-        head.addView(pro);
+        TextView chip = tv(ctl.isKillSwitchOn() ? "Kill Switch on" : "Kill Switch off",
+                11.5f, ctl.isKillSwitchOn() ? Ui.ACCENT2 : Ui.MUTED, true);
+        chip.setPadding(dp(11), dp(6), dp(11), dp(6));
+        chip.setBackground(Ui.rounded(this, Ui.CARD2, 20));
+        head.addView(chip);
 
         // Hero
         hero = new Ui.HeroView(this);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(238), dp(238));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(226), dp(226));
         hlp.gravity = Gravity.CENTER_HORIZONTAL;
         hlp.setMargins(0, dp(22), 0, dp(4));
         root.addView(hero, hlp);
@@ -361,7 +380,7 @@ public final class MainActivity extends Activity {
                             .setDuration(180).start()).start();
             onConnectTap();
         });
-        statusTitle = tv("Disconnected", 24, Ui.TEXT, true);
+        statusTitle = tv("Disconnected", 21, Ui.TEXT, true);
         statusTitle.setGravity(Gravity.CENTER);
         root.addView(statusTitle);
         statusSub = tv("", 14, Ui.MUTED, false);
@@ -382,7 +401,7 @@ public final class MainActivity extends Activity {
         homeProfiles = new LinearLayout(this);
         homeProfiles.setOrientation(LinearLayout.VERTICAL);
         root.addView(homeProfiles);
-        TextView fastest = pillButton(root, "⚡  Fastest server — auto-select", false,
+        TextView fastest = pillButton(root, "Fastest server — auto-select", false,
                 v -> fastestServer(true));
         fastest.setTextColor(Ui.ACCENT);
 
@@ -394,6 +413,17 @@ public final class MainActivity extends Activity {
         LinearLayout grid2 = rowOf(root);
         statSession = statCard(grid2, Ui.IconView.CLOCK, "Session");
         statHandshake = statCard(grid2, Ui.IconView.BOLT, "Handshake");
+        LinearLayout healthCard = card(root);
+        LinearLayout hh = rowOf(healthCard);
+        hh.addView(new Ui.IconView(this, Ui.IconView.GAUGE, Ui.ACCENT2),
+                new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView ht = tv("Connection health", 16, Ui.TEXT, true);
+        ht.setPadding(dp(11), 0, 0, 0);
+        hh.addView(ht);
+        healthText = tv("Not connected", 13.5f, Ui.MUTED, false);
+        LinearLayout.LayoutParams hlp2 = new LinearLayout.LayoutParams(-1, -2);
+        hlp2.setMargins(0, dp(9), 0, 0);
+        healthCard.addView(healthText, hlp2);
 
         // IP card
         LinearLayout ipCard = card(root);
@@ -482,15 +512,15 @@ public final class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(active
-                ? Ui.gradientPill(this, Ui.dark ? 0xFF173B33 : 0xFFD9F6EC,
-                        Ui.dark ? 0xFF14304A : 0xFFDCEBFD, 20)
+                ? Ui.gradientPill(this, Ui.dark ? 0xFF1D2036 : 0xFFECEBFF,
+                        Ui.dark ? 0xFF141A2A : 0xFFE6F7F4, 18)
                 : Ui.glassCard(this));
         row.setPadding(dp(14), dp(13), dp(14), dp(13));
         row.setElevation(dp(2));
         // country code badge
         TextView badge = tv(Ui.countryCode(p.country, p.name), 14, Ui.ON_ACCENT, true);
         badge.setGravity(Gravity.CENTER);
-        badge.setBackground(Ui.gradientPill(this, Ui.ACCENT, Ui.ACCENT2, 14));
+        badge.setBackground(Ui.rounded(this, Ui.CARD2, 13)); badge.setTextColor(Ui.TEXT);
         row.addView(badge, new LinearLayout.LayoutParams(dp(46), dp(46)));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -547,7 +577,7 @@ public final class MainActivity extends Activity {
         LinearLayout[] holder = new LinearLayout[1];
         ScrollView scroll = pageScroll(holder);
         LinearLayout root = holder[0];
-        root.addView(tv("Servers", 29, Ui.TEXT, true));
+        root.addView(tv("Servers", 26, Ui.TEXT, true));
         root.addView(tv("Pick a country. Long-press a server for options.",
                 14, Ui.MUTED, false));
 
@@ -588,7 +618,7 @@ public final class MainActivity extends Activity {
         LinearLayout[] holder = new LinearLayout[1];
         ScrollView scroll = pageScroll(holder);
         LinearLayout root = holder[0];
-        root.addView(tv("Tools & Tests", 29, Ui.TEXT, true));
+        root.addView(tv("Tools & Tests", 26, Ui.TEXT, true));
         root.addView(tv("Prove protection with your own eyes.", 14, Ui.MUTED, false));
 
         sectionTitle(root, "KILL SWITCH PROOF");
@@ -695,6 +725,21 @@ public final class MainActivity extends Activity {
                             ((TextView) v).setText("Persistent keepalive: "
                                     + (val > 0 ? val + "s" : "profile default"));
                         }));
+        switchRow(set, Ui.IconView.GAUGE, "Auto MTU (1280)",
+                "Avoids fragmentation blackholes on mobile/PPPoE paths",
+                settings.autoMtu(), on -> {
+                    settings.setAutoMtu(on);
+                    toast("Auto MTU " + (on ? "ON" : "OFF") + " — next connect");
+                });
+        divider(set);
+        switchRow(set, Ui.IconView.BOLT, "Automatic failover",
+                "If a server dies, switch to the next fastest saved server. "
+                        + "Kill Switch blocks traffic during the switch.",
+                settings.autoFailover(), on -> {
+                    settings.setAutoFailover(on);
+                    toast("Failover " + (on ? "ON" : "OFF"));
+                });
+        divider(set);
         switchRow(set, Ui.IconView.WIFI, "LAN bypass",
                 "Local devices (printer, router) stay reachable outside the VPN",
                 settings.lanBypass(), on -> {
@@ -750,6 +795,33 @@ public final class MainActivity extends Activity {
         wifi.addView(wifiStatus, wlp);
         refreshWifiStatus();
 
+        sectionTitle(root, "BACKGROUND RELIABILITY");
+        LinearLayout bg = card(root);
+        boolean exempt = isBatteryExempt();
+        bg.addView(tv(exempt
+                ? "Battery optimization: exempt — Android will not kill the VPN in background."
+                : "Battery optimization: NOT exempt. iQOO/vivo may kill the VPN "
+                        + "in background and break net in other apps.",
+                14, exempt ? Ui.ACCENT2 : Ui.AMBER, true));
+        if (!exempt) pillButton(bg, "Allow unrestricted battery (recommended)", true,
+                v -> requestBatteryExempt());
+        pillButton(bg, "Autostart guide (iQOO / vivo)", false, v -> dialog()
+                .setTitle("Keep Shahriar VPN alive")
+                .setMessage("1. Settings → Battery → Background power consumption "
+                        + "management → Shahriar VPN → Allow background high power use.\n\n"
+                        + "2. Settings → Apps → Shahriar VPN → Permissions → "
+                        + "Autostart → ON.\n\n"
+                        + "3. Recent apps screen: long-press Shahriar VPN card → Lock.\n\n"
+                        + "Menu names vary by OriginOS version; search Settings for "
+                        + "\"autostart\" and \"background\".")
+                .setPositiveButton("Got it", null).show());
+        switchRow(bg, Ui.IconView.CLOCK, "Start on boot",
+                "Reconnect last server after restart, Kill Switch first",
+                settings.startOnBoot(), on -> {
+                    settings.setStartOnBoot(on);
+                    toast("Start on boot " + (on ? "ON" : "OFF"));
+                });
+
         sectionTitle(root, "APP");
         LinearLayout app = card(root);
         switchRow(app, Ui.IconView.LOCK, "App lock",
@@ -793,7 +865,7 @@ public final class MainActivity extends Activity {
             try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
             catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
         });
-        TextView ver = tv("Shahriar VPN v1.1.0  •  WireGuard  •  No ads, no tracking",
+        TextView ver = tv("Shahriar VPN v1.2.0  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
@@ -802,17 +874,63 @@ public final class MainActivity extends Activity {
         return scroll;
     }
 
+    private boolean isBatteryExempt() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception e) { return false; }
+    }
+
+    private void requestBatteryExempt() {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception e2) {
+                toast("Open Settings → Battery → Shahriar VPN → Unrestricted");
+            }
+        }
+    }
+
     // ---------------- refresh / state ----------------
     private void refresh() {
         boolean up = ctl.isTunnelUp();
         boolean blocked = ctl.isBlocked();
         ProfileStore.Profile active = store.byId(store.activeId());
         if (hero != null) {
-            hero.setState(up ? Ui.HeroView.ON : blocked ? Ui.HeroView.BLOCKED
+            int health = ctl.health();
+            boolean stale = health == VpnController.HEALTH_STALE;
+            hero.setState(health == VpnController.HEALTH_CONNECTED ? Ui.HeroView.ON
+                    : blocked || stale ? Ui.HeroView.BLOCKED
                     : connecting ? Ui.HeroView.CONNECTING : Ui.HeroView.OFF);
-            statusTitle.setText(up ? "Connected" : blocked ? "Blocked"
+            statusTitle.setText(health == VpnController.HEALTH_CONNECTED ? "Connected"
+                    : stale ? "Reconnecting…"
+                    : blocked ? "Blocked"
                     : connecting ? "Connecting…" : "Disconnected");
-            statusTitle.setTextColor(up ? Ui.ACCENT : blocked ? Ui.DANGER : Ui.TEXT);
+            statusTitle.setTextColor(health == VpnController.HEALTH_CONNECTED ? Ui.ACCENT2
+                    : stale ? Ui.AMBER : blocked ? Ui.DANGER : Ui.TEXT);
+            if (healthText != null) {
+                long age = ctl.handshakeAgeSec();
+                long ping = active == null ? -1 : prefs.getLong("ping_" + active.id, -1);
+                int score = health == VpnController.HEALTH_CONNECTED
+                        ? Logic.healthScore(Math.max(0, age), ping, 1) : 0;
+                healthText.setText(
+                        "State: " + (health == VpnController.HEALTH_CONNECTED ? "Healthy"
+                                : stale ? "Problem — server not answering, auto-switching"
+                                : blocked ? "Blocked by Kill Switch" : "Off")
+                        + "\nHandshake: " + (age < 0 ? "none yet" : age + "s ago")
+                        + "   •   Ping: " + (ping < 0 ? "not measured" : ping + " ms")
+                        + "\nNetwork: " + ctl.networkType()
+                        + "   •   Last reconnect: " + (ctl.lastReconnectMs() == 0 ? "never"
+                                : new SimpleDateFormat("HH:mm:ss", Locale.US)
+                                        .format(new Date(ctl.lastReconnectMs())))
+                        + (health == VpnController.HEALTH_CONNECTED
+                                ? "\nHealth score: " + score + "/100" : ""));
+            }
             statusSub.setText(active == null
                     ? "Import a server profile to get started"
                     : (up ? "Protected via " : blocked
@@ -841,8 +959,11 @@ public final class MainActivity extends Activity {
         if (profileList != null && tab == 1) renderProfileList(active);
         if (graph != null && tab == 2) refreshUsage();
         Notify.update(this,
-                up ? "Shahriar VPN — Connected" : blocked
-                        ? "Shahriar VPN — Blocked by Kill Switch" : "Shahriar VPN — Off",
+                ctl.health() == VpnController.HEALTH_CONNECTED ? "Shahriar VPN — Connected"
+                        : ctl.health() == VpnController.HEALTH_STALE
+                            ? "Shahriar VPN — Reconnecting"
+                        : blocked ? "Shahriar VPN — Blocked by Kill Switch"
+                        : "Shahriar VPN — Off",
                 up && active != null ? active.name + "  •  tap to open"
                         : blocked ? "Internet blocked so your real IP never leaks"
                         : "Tap Connect to protect your connection", up);
@@ -1014,6 +1135,7 @@ public final class MainActivity extends Activity {
         Executors.newSingleThreadExecutor().execute(() -> {
             for (ProfileStore.Profile p : all) {
                 long ms = pingProfile(p);
+                if (ms >= 0) prefs.edit().putLong("ping_" + p.id, ms).apply();
                 ui.post(() -> {
                     TextView v = pingViews.get(p.id);
                     if (v != null) {
@@ -1039,6 +1161,7 @@ public final class MainActivity extends Activity {
             long bestMs = Long.MAX_VALUE;
             for (ProfileStore.Profile p : all) {
                 long ms = pingProfile(p);
+                if (ms >= 0) prefs.edit().putLong("ping_" + p.id, ms).apply();
                 long shown = ms;
                 ui.post(() -> {
                     TextView v = pingViews.get(p.id);

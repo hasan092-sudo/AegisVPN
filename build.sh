@@ -7,7 +7,7 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$HOME/workspace/toolchain/android-sdk
 BT=$SDK/build-tools/35.0.0
 AJAR=$SDK/platforms/android-34/android.jar
-VER=1.1.0; CODE=2
+VER=1.2.0; CODE=3
 OUT=../ShahriarVPN-v$VER.apk
 
 rm -rf build && mkdir -p build/classes build/dex build/gen build/aar build/test-classes

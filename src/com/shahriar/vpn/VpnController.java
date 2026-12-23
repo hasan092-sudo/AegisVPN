@@ -30,6 +30,11 @@ public final class VpnController {
     private volatile boolean trustedPause = false;
     private volatile String currentProfileName = "";
     private volatile long lastRx = 0, lastTx = 0;
+    private volatile long lastReconnectMs = 0;
+    private volatile long networkChangedMs = 0;
+    private volatile int reconnectAttempt = 0;
+    private volatile long nextAttemptMs = 0;
+    private volatile boolean switching = false;
 
     private void recordSession() {
         if (sessionStartMs > 0) {
@@ -42,13 +47,161 @@ public final class VpnController {
         }
     }
     private void notifyState() {
-        boolean up = tunnelUp;
+        int h = health();
+        boolean up = h == HEALTH_CONNECTED;
         Notify.update(app,
-                up ? "Shahriar VPN — Connected" : isBlocked()
-                        ? "Shahriar VPN — Blocked by Kill Switch" : "Shahriar VPN — Off",
-                up ? currentProfileName + "  •  tap to open"
+                up ? "Shahriar VPN — Connected"
+                        : h == HEALTH_STALE ? "Shahriar VPN — Reconnecting"
+                        : isBlocked() ? "Shahriar VPN — Blocked by Kill Switch"
+                        : "Shahriar VPN — Off",
+                up ? currentProfileName + "  •  handshake " + handshakeAgeSec() + "s ago"
+                        : h == HEALTH_STALE
+                            ? "Server not answering — switching safely, no leak"
                         : isBlocked() ? "Internet blocked so your real IP never leaks"
-                        : "Tap Connect to protect your connection", up);
+                        : "Tap Connect to protect your connection",
+                up || h == HEALTH_STALE || isBlocked());
+    }
+
+    public static final int HEALTH_OFF = 0, HEALTH_CONNECTED = 1,
+            HEALTH_STALE = 2, HEALTH_BLOCKED = 3;
+
+    /** Latest WireGuard handshake epoch millis, 0 if none. */
+    public long handshakeEpochMs() {
+        try {
+            Statistics st = statistics();
+            if (st == null) return 0;
+            long hs = 0;
+            for (com.wireguard.crypto.Key k : st.peers()) {
+                Statistics.PeerStats ps = st.peer(k);
+                if (ps != null) hs = Math.max(hs, ps.latestHandshakeEpochMillis());
+            }
+            return hs;
+        } catch (Exception e) { return 0; }
+    }
+
+    public long handshakeAgeSec() {
+        long hs = handshakeEpochMs();
+        return hs <= 0 ? -1 : Math.max(0, (System.currentTimeMillis() - hs) / 1000);
+    }
+
+    /** Truthful status: Connected ONLY with a recent handshake. */
+    public int health() {
+        if (isBlocked() && !isTunnelUp()) return HEALTH_BLOCKED;
+        if (!isTunnelUp()) return HEALTH_OFF;
+        long age = handshakeAgeSec();
+        long sessionAge = sessionStartMs > 0
+                ? (System.currentTimeMillis() - sessionStartMs) / 1000 : 9999;
+        if (age >= 0 && age <= 150) return HEALTH_CONNECTED;
+        if (age < 0 && sessionAge <= 25) return HEALTH_CONNECTED; // first handshake pending
+        return HEALTH_STALE;
+    }
+
+    public long lastReconnectMs() { return lastReconnectMs; }
+
+    public String networkType() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "Unknown";
+            android.net.Network n = cm.getActiveNetwork();
+            if (n == null) return "No network";
+            android.net.NetworkCapabilities cap = cm.getNetworkCapabilities(n);
+            if (cap == null) return "Unknown";
+            if (cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) return "Wi-Fi";
+            if (cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) return "Mobile data";
+            if (cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return "Ethernet";
+            if (cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return "VPN";
+            return "Other";
+        } catch (Exception e) { return "Unknown"; }
+    }
+
+    /** Background watchdog: stale handshake or dead tunnel -> failover/reconnect. */
+    private void startWatchdog() {
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(15000);
+                    if (!prefs.getBoolean("desired_connected", false) || trustedPause
+                            || switching) continue;
+                    if (System.currentTimeMillis() < nextAttemptMs) continue;
+                    if (android.net.VpnService.prepare(app) != null) continue;
+                    int h = health();
+                    boolean netMoved = networkChangedMs > 0
+                            && handshakeEpochMs() < networkChangedMs
+                            && System.currentTimeMillis() - networkChangedMs > 45000
+                            && isTunnelUp();
+                    if (h == HEALTH_STALE || netMoved) {
+                        AppLog.log(app, "Watchdog: handshake stale — failover");
+                        failover();
+                    } else if (h == HEALTH_OFF && !isBlocked()) {
+                        AppLog.log(app, "Watchdog: tunnel down — reconnecting");
+                        reconnectActive();
+                    } else if (h == HEALTH_CONNECTED) {
+                        reconnectAttempt = 0;
+                    }
+                    notifyState();
+                    notifyListener();
+                } catch (Exception ignored) { }
+            }
+        }, "vpn-watchdog");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void scheduleBackoff() {
+        reconnectAttempt++;
+        nextAttemptMs = System.currentTimeMillis()
+                + Logic.backoffSeconds(reconnectAttempt) * 1000L;
+    }
+
+    private void reconnectActive() {
+        String id = prefs.getString("active", null);
+        ProfileStore.Profile p = new ProfileStore(app).byId(id);
+        if (p == null) return;
+        lastReconnectMs = System.currentTimeMillis();
+        scheduleBackoff();
+        connect(p);
+    }
+
+    /** Switch to next fastest saved profile; blackhole first if kill switch on. */
+    public void failover() {
+        if (switching) return;
+        java.util.List<ProfileStore.Profile> all = new ProfileStore(app).list();
+        if (all.isEmpty()) return;
+        ProfileStore.Profile next = null;
+        long bestPing = Long.MAX_VALUE;
+        for (ProfileStore.Profile cand : all) {
+            if (cand.id.equals(currentProfileId) && all.size() > 1) continue;
+            long ping = prefs.getLong("ping_" + cand.id, 9999);
+            if (ping < bestPing) { bestPing = ping; next = cand; }
+        }
+        if (next == null) next = all.get(0);
+        if (!new AppSettings(app).autoFailover() || next.id.equals(currentProfileId)) {
+            reconnectActive();
+            return;
+        }
+        switching = true;
+        final ProfileStore.Profile target = next;
+        AppLog.log(app, "Failover: switching to " + target.name);
+        Notify.update(app, "Shahriar VPN — Switching server",
+                "Old server stopped answering. Moving to " + target.name
+                        + " — traffic blocked during switch.", true);
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                recordSession();
+                try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
+                catch (Exception ignored) { }
+                tunnelUp = false;
+                if (isKillSwitchOn()) startBlackhole(); // no leak during switch
+                Thread.sleep(600);
+                lastReconnectMs = System.currentTimeMillis();
+                scheduleBackoff();
+                switching = false;
+                connect(target);
+            } catch (Exception e) {
+                switching = false;
+            }
+        });
     }
 
     private final Tunnel tunnel = new Tunnel() {
@@ -88,6 +241,7 @@ public final class VpnController {
                         }
                     });
         } catch (Exception ignored) { }
+        startWatchdog();
         GoBackend.setAlwaysOnCallback(() -> {
             // Android Always-on restarted our VPN service: reconnect last profile.
             String id = prefs.getString("active", null);

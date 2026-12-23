@@ -102,6 +102,11 @@ public final class TestMain {
         check(Logic.isTrustedSsid("\"HomeWifi\"", Arrays.asList("HomeWifi")), "trusted ssid quoted");
         check(!Logic.isTrustedSsid("CafeWifi", Arrays.asList("HomeWifi")), "untrusted ssid");
         check(!Logic.isTrustedSsid(null, Arrays.asList("HomeWifi")), "null ssid untrusted");
+        check(Logic.healthScore(5, 40, 100000) >= 90, "health fresh high");
+        check(Logic.healthScore(300, 400, 0) < 40, "health stale low");
+        check(Logic.healthScore(-1, 40, 1000) == 0, "health no handshake zero");
+        check(Logic.backoffSeconds(0) == 5 && Logic.backoffSeconds(3) == 40
+                && Logic.backoffSeconds(9) == 60, "backoff capped");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

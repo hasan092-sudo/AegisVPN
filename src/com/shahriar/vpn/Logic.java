@@ -177,6 +177,24 @@ public final class Logic {
         return out;
     }
 
+    /** Honest health score 0-100 from measured handshake age, ping, throughput. */
+    public static int healthScore(long handshakeAgeSec, long pingMs, long bytesPerSec) {
+        if (handshakeAgeSec < 0) return 0;
+        int score = 100;
+        if (handshakeAgeSec > 30) score -= (int) Math.min(55, (handshakeAgeSec - 30) / 3);
+        if (pingMs >= 0) {
+            if (pingMs > 80) score -= (int) Math.min(25, (pingMs - 80) / 8);
+        } else score -= 8;
+        if (bytesPerSec <= 0) score -= 5;
+        return Math.max(0, Math.min(100, score));
+    }
+
+    /** Smart reconnect backoff: 5s doubling, capped at 60s. */
+    public static int backoffSeconds(int attempt) {
+        int a = Math.max(0, Math.min(attempt, 4));
+        return Math.min(60, 5 << a);
+    }
+
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
         if (ssid == null || trusted == null) return false;
         String s = ssid.replace("\"", "").trim();

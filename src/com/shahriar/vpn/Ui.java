@@ -15,9 +15,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 
 /**
- * Design system v1.1 — tokens + custom-drawn premium components.
- * Direction: deep-navy layered glass, emerald/cyan accent, one hero moment
- * (the connect ring), everything else quiet. Light theme mirrors tokens.
+ * Design system v1.2 — obsidian ink, one violet->cyan signature gradient,
+ * S-shield identity, dotted world map, hairlines, restraint everywhere.
  */
 public final class Ui {
     public static boolean dark = true;
@@ -32,15 +31,15 @@ public final class Ui {
         dark = theme == 1 || (theme == 0 && sysDark) || theme == 0 && !sysDark && false;
         if (theme == 0) dark = true; // premium dark is the brand default
         if (dark) {
-            BG = 0xFF070B14; BG2 = 0xFF0D1730; CARD = 0xE6131E33; CARD2 = 0xFF182642;
-            STROKE = 0xFF24365C; TEXT = 0xFFF4F7FC; MUTED = 0xFF93A7C9; FAINT = 0xFF5E7194;
-            ACCENT = 0xFF2EE6A8; ACCENT2 = 0xFF38BDF8; DANGER = 0xFFFF5C6C;
-            AMBER = 0xFFFFB84D; ON_ACCENT = 0xFF04241A; NAV_BG = 0xF20C1425;
+            BG = 0xFF06070D; BG2 = 0xFF0B0D1A; CARD = 0xCC12141F; CARD2 = 0xFF171A29;
+            STROKE = 0xFF262B3D; TEXT = 0xFFF2F3F8; MUTED = 0xFF9BA3B8; FAINT = 0xFF626B82;
+            ACCENT = 0xFF8B7CFF; ACCENT2 = 0xFF38E1D4; DANGER = 0xFFFF6473;
+            AMBER = 0xFFE8B45A; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFA090B14;
         } else {
-            BG = 0xFFEDF2FA; BG2 = 0xFFDCE9FA; CARD = 0xF2FFFFFF; CARD2 = 0xFFE7EFFB;
-            STROKE = 0xFFD3E0F2; TEXT = 0xFF0E1B2E; MUTED = 0xFF54688A; FAINT = 0xFF8AA0BE;
-            ACCENT = 0xFF0DBE8B; ACCENT2 = 0xFF0E93D8; DANGER = 0xFFE63E52;
-            AMBER = 0xFFD98A12; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xF2FFFFFF;
+            BG = 0xFFF4F5F9; BG2 = 0xFFECEEF6; CARD = 0xF7FFFFFF; CARD2 = 0xFFEFF1F8;
+            STROKE = 0xFFDFE3EE; TEXT = 0xFF11131D; MUTED = 0xFF5A6378; FAINT = 0xFF929BB0;
+            ACCENT = 0xFF6D5DF6; ACCENT2 = 0xFF0FB5A8; DANGER = 0xFFE0445A;
+            AMBER = 0xFFC98A1E; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFAFFFFFF;
         }
     }
 
@@ -59,8 +58,8 @@ public final class Ui {
         float d = c.getResources().getDisplayMetrics().density;
         GradientDrawable g = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{CARD, dark ? 0xD90E1830 : 0xE6F4F8FE});
-        g.setCornerRadius(24 * d);
+                new int[]{CARD, dark ? 0xB80D0F1A : 0xE8F7F8FC});
+        g.setCornerRadius(20 * d);
         g.setStroke(Math.max(1, (int) d), STROKE);
         return g;
     }
@@ -90,23 +89,115 @@ public final class Ui {
         return "VPN";
     }
 
-    /** Layered background: vertical gradient + two soft accent glows. */
+    /** Obsidian background: faint violet aura + dotted world map up top. */
     public static final class BgView extends View {
+        private float phase = 0f;
         public BgView(Context c) { super(c); }
+        // continent blobs in normalised map space (x,y,rx,ry)
+        private static final float[][] LAND = {
+            {0.16f,0.30f,0.13f,0.16f},{0.24f,0.62f,0.07f,0.17f},
+            {0.47f,0.26f,0.07f,0.11f},{0.52f,0.55f,0.09f,0.19f},
+            {0.68f,0.30f,0.17f,0.17f},{0.78f,0.55f,0.06f,0.10f},
+            {0.86f,0.74f,0.07f,0.09f}};
         @Override protected void onDraw(Canvas cv) {
             int w = getWidth(), h = getHeight();
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setShader(new LinearGradient(0, 0, 0, h, BG2, BG, Shader.TileMode.CLAMP));
+            p.setShader(new LinearGradient(0, 0, w * 0.4f, h, BG2, BG, Shader.TileMode.CLAMP));
             cv.drawRect(0, 0, w, h, p);
-            glow(cv, w * 0.85f, h * 0.02f, w * 0.75f, ACCENT, dark ? 46 : 30);
-            glow(cv, w * 0.05f, h * 0.42f, w * 0.65f, ACCENT2, dark ? 34 : 22);
-            glow(cv, w * 0.9f, h * 0.95f, w * 0.6f, 0xFF7C5CFF, dark ? 26 : 16);
+            phase += 0.012f;
+            float ax = (float) Math.sin(phase) * w * 0.10f;
+            float ay = (float) Math.cos(phase * 0.8f) * h * 0.03f;
+            glow(cv, w * 0.30f + ax, h * 0.16f + ay, w * 0.80f, ACCENT, dark ? 40 : 22);
+            glow(cv, w * 0.85f - ax, h * 0.34f - ay, w * 0.62f, ACCENT2, dark ? 26 : 16);
+            glow(cv, w * 0.55f + ax * 0.6f, h * 0.92f, w * 0.70f, ACCENT, dark ? 18 : 10);
+            // aurora ribbons: two soft diagonal bands
+            Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
+            band.setStyle(Paint.Style.STROKE);
+            band.setStrokeCap(Paint.Cap.ROUND);
+            for (int i = 0; i < 2; i++) {
+                Path bp = new Path();
+                float y0 = h * (0.10f + i * 0.07f) + ay * (i == 0 ? 1 : -1);
+                bp.moveTo(-w * 0.1f, y0 + h * 0.05f);
+                bp.cubicTo(w * 0.3f, y0 - h * 0.06f, w * 0.65f, y0 + h * 0.07f,
+                        w * 1.1f, y0 - h * 0.03f);
+                band.setStrokeWidth(h * 0.045f);
+                int bc = i == 0 ? ACCENT : ACCENT2;
+                band.setColor(Color.argb(dark ? 13 : 9, Color.red(bc),
+                        Color.green(bc), Color.blue(bc)));
+                cv.drawPath(bp, band);
+            }
+            postInvalidateDelayed(60);
+            // dotted world map, upper third, very quiet
+            float mapW = w * 1.04f, mapH = mapW * 0.46f, ox = -w * 0.02f, oy = h * 0.11f;
+            float step = mapW / 46f;
+            p.setShader(null); p.setStyle(Paint.Style.FILL);
+            for (float y = 0; y < mapH; y += step) {
+                for (float x = 0; x < mapW; x += step) {
+                    float nx = x / mapW, ny = y / mapH;
+                    for (float[] b : LAND) {
+                        float dx = (nx - b[0]) / b[2], dy = (ny - b[1]) / b[3];
+                        if (dx * dx + dy * dy < 1f) {
+                            float fade = 1f - ny * 0.55f;
+                            p.setColor(Color.argb((int) ((dark ? 34 : 28) * fade),
+                                    Color.red(MUTED), Color.green(MUTED), Color.blue(MUTED)));
+                            cv.drawCircle(ox + x, oy + y, step * 0.14f, p);
+                            break;
+                        }
+                    }
+                }
+            }
         }
         private void glow(Canvas cv, float x, float y, float r, int color, int alpha) {
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             int c = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
             p.setShader(new RadialGradient(x, y, r, c, Color.TRANSPARENT, Shader.TileMode.CLAMP));
             cv.drawCircle(x, y, r, p);
+        }
+    }
+
+    /** S-shield identity mark: hairline shield, gradient S ribbon (tunnel arc). */
+    public static void drawLogo(Canvas cv, float cx, float cy, float size, boolean onDark) {
+        float u = size / 100f;
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // shield outline
+        Path sh = new Path();
+        sh.moveTo(cx, cy - 44*u);
+        sh.cubicTo(cx + 14*u, cy - 36*u, cx + 26*u, cy - 34*u, cx + 36*u, cy - 33*u);
+        sh.lineTo(cx + 36*u, cy + 2*u);
+        sh.cubicTo(cx + 36*u, cy + 26*u, cx + 20*u, cy + 38*u, cx, cy + 46*u);
+        sh.cubicTo(cx - 20*u, cy + 38*u, cx - 36*u, cy + 26*u, cx - 36*u, cy + 2*u);
+        sh.lineTo(cx - 36*u, cy - 33*u);
+        sh.cubicTo(cx - 26*u, cy - 34*u, cx - 14*u, cy - 36*u, cx, cy - 44*u);
+        sh.close();
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new LinearGradient(cx, cy - 46*u, cx, cy + 46*u,
+                onDark ? 0xFF191D2E : 0xFFFFFFFF, onDark ? 0xFF0C0E18 : 0xFFECEEF6,
+                Shader.TileMode.CLAMP));
+        cv.drawPath(sh, p);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(2.4f * u);
+        p.setColor(onDark ? 0xFF3A4160 : 0xFFC9CFE2);
+        cv.drawPath(sh, p);
+        // S ribbon
+        Path sPath = new Path();
+        sPath.moveTo(cx + 15*u, cy - 20*u);
+        sPath.cubicTo(cx + 8*u, cy - 28*u, cx - 14*u, cy - 27*u, cx - 14*u, cy - 14*u);
+        sPath.cubicTo(cx - 14*u, cy - 2*u, cx + 15*u, cy - 1*u, cx + 15*u, cy + 11*u);
+        sPath.cubicTo(cx + 15*u, cy + 24*u, cx - 8*u, cy + 27*u, cx - 16*u, cy + 18*u);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(9f * u);
+        p.setShader(new LinearGradient(cx - 18*u, cy - 28*u, cx + 18*u, cy + 28*u,
+                ACCENT, ACCENT2, Shader.TileMode.CLAMP));
+        cv.drawPath(sPath, p);
+        p.setShader(null);
+    }
+
+    public static final class LogoView extends View {
+        public LogoView(Context c) { super(c); }
+        @Override protected void onDraw(Canvas cv) {
+            drawLogo(cv, getWidth() / 2f, getHeight() / 2f,
+                    Math.min(getWidth(), getHeight()) * 0.96f, dark);
         }
     }
 
@@ -124,72 +215,69 @@ public final class Ui {
         @Override protected void onDraw(Canvas cv) {
             float w = getWidth(), h = getHeight();
             float cx = w / 2f, cy = h / 2f;
-            float ringR = Math.min(w, h) / 2f - dp(10);
-            float discR = ringR - dp(26);
-            int main = state == ON ? ACCENT : state == BLOCKED ? DANGER
-                    : state == CONNECTING ? AMBER : ACCENT2;
-            phase += 0.035f;
-
-            // outer glow
-            p.setStyle(Paint.Style.FILL);
-            int ga = state == ON ? 70 : state == BLOCKED ? 55 : 34;
-            p.setShader(new RadialGradient(cx, cy, ringR + dp(8),
-                    Color.argb(ga, Color.red(main), Color.green(main), Color.blue(main)),
-                    Color.TRANSPARENT, Shader.TileMode.CLAMP));
-            cv.drawCircle(cx, cy, ringR + dp(8), p);
-            p.setShader(null);
-
-            // track ring
+            float ringR = Math.min(w, h) / 2f - dp(14);
+            float discR = ringR - dp(17);
+            int main = state == ON ? ACCENT2 : state == BLOCKED ? DANGER
+                    : state == CONNECTING ? ACCENT : FAINT;
+            phase += 0.03f;
+            // soft aura only when active
+            if (state != OFF) {
+                p.setStyle(Paint.Style.FILL);
+                p.setShader(new RadialGradient(cx, cy, ringR + dp(10),
+                        Color.argb(state == ON ? 46 : 34, Color.red(main),
+                                Color.green(main), Color.blue(main)),
+                        Color.TRANSPARENT, Shader.TileMode.CLAMP));
+                cv.drawCircle(cx, cy, ringR + dp(10), p);
+                p.setShader(null);
+            }
+            // hairline track + orbit ticks
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeWidth(dp(7));
-            p.setColor(Color.argb(dark ? 60 : 70, Color.red(STROKE),
+            p.setStrokeWidth(dp(1.2f));
+            p.setColor(Color.argb(dark ? 90 : 110, Color.red(STROKE),
                     Color.green(STROKE), Color.blue(STROKE)));
             cv.drawCircle(cx, cy, ringR, p);
-
-            // state ring
+            p.setStrokeWidth(dp(2));
+            for (int i = 0; i < 48; i++) {
+                double a = i * Math.PI / 24;
+                float r1 = ringR + dp(6), r2 = ringR + dp(i % 12 == 0 ? 11 : 8);
+                p.setColor(Color.argb(i % 12 == 0 ? 110 : 46, Color.red(MUTED),
+                        Color.green(MUTED), Color.blue(MUTED)));
+                cv.drawLine(cx + (float) Math.cos(a) * r1, cy + (float) Math.sin(a) * r1,
+                        cx + (float) Math.cos(a) * r2, cy + (float) Math.sin(a) * r2, p);
+            }
+            // state arc, thin and precise
             RectF arc = new RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR);
-            p.setColor(main);
+            p.setStrokeWidth(dp(3));
             if (state == ON) {
-                float pulse = 0.75f + 0.25f * (float) Math.sin(phase * 2.2f);
+                p.setShader(new android.graphics.SweepGradient(cx, cy,
+                        new int[]{ACCENT, ACCENT2, ACCENT}, null));
+                float pulse = 0.82f + 0.18f * (float) Math.sin(phase * 2f);
                 p.setAlpha((int) (255 * pulse));
                 cv.drawArc(arc, -90, 360, false, p);
+                p.setShader(null); p.setAlpha(255);
             } else if (state == CONNECTING) {
-                cv.drawArc(arc, phase * 260f, 110, false, p);
+                p.setColor(ACCENT);
+                cv.drawArc(arc, phase * 240f, 96, false, p);
+                p.setColor(ACCENT2);
+                cv.drawArc(arc, phase * 240f + 180, 40, false, p);
             } else if (state == BLOCKED) {
-                for (int i = 0; i < 4; i++)
-                    cv.drawArc(arc, i * 90f + 8, 62, false, p);
-            } else {
-                p.setAlpha(150);
-                cv.drawArc(arc, -90, 70, false, p);
+                p.setColor(DANGER);
+                for (int i = 0; i < 4; i++) cv.drawArc(arc, i * 90f + 10, 58, false, p);
             }
-            p.setAlpha(255);
-
-            // disc
+            // glass disc + S-shield mark (no power glyph)
             p.setStyle(Paint.Style.FILL);
-            int top = state == ON ? 0xFF34F0B2 : state == BLOCKED ? 0xFF8A2434
-                    : dark ? 0xFF1B2C4E : 0xFFFFFFFF;
-            int bot = state == ON ? 0xFF0DBE8B : state == BLOCKED ? 0xFF5E1622
-                    : dark ? 0xFF101D36 : 0xFFE4EEFC;
             p.setShader(new LinearGradient(cx, cy - discR, cx, cy + discR,
-                    top, bot, Shader.TileMode.CLAMP));
+                    dark ? 0xFF151827 : 0xFFFFFFFF, dark ? 0xFF0B0D17 : 0xFFEFF1F8,
+                    Shader.TileMode.CLAMP));
             cv.drawCircle(cx, cy, discR, p);
             p.setShader(null);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Math.max(1f, dp(1)));
-            p.setColor(Color.argb(90, 255, 255, 255));
+            p.setColor(Color.argb(dark ? 70 : 90, 255, 255, 255));
+            if (!dark) p.setColor(STROKE);
             cv.drawCircle(cx, cy, discR - dp(1), p);
-
-            // power glyph
-            int glyph = state == ON ? ON_ACCENT : state == BLOCKED ? 0xFFFFFFFF : main;
-            p.setColor(glyph);
-            p.setStrokeWidth(dp(7));
-            p.setStrokeCap(Paint.Cap.ROUND);
-            float gr = discR * 0.42f;
-            RectF garc = new RectF(cx - gr, cy - gr + dp(4), cx + gr, cy + gr + dp(4));
-            cv.drawArc(garc, -55, 290, false, p);
-            cv.drawLine(cx, cy - gr - dp(8), cx, cy - dp(2), p);
-
+            drawLogo(cv, cx, cy, discR * 1.18f, dark);
             if (state == ON || state == CONNECTING) postInvalidateDelayed(33);
         }
         private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
@@ -376,7 +464,7 @@ public final class Ui {
         @Override protected void onDraw(Canvas cv) {
             float w = getWidth(), h = getHeight();
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            int off = dark ? 0xFF26365A : 0xFFC9D8EE;
+            int off = dark ? 0xFF2A2F45 : 0xFFD5DAEA;
             int col = blend(off, ACCENT, t);
             p.setColor(col);
             cv.drawRoundRect(new RectF(0, 0, w, h), h / 2f, h / 2f, p);

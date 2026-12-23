@@ -18,7 +18,15 @@ public final class BootReceiver extends BroadcastReceiver {
         SharedPreferences prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
         boolean kill = prefs.getBoolean("killswitch", true);
         boolean desired = prefs.getBoolean("desired_connected", false);
-        if (kill && desired && VpnService.prepare(ctx) == null) {
+        boolean boot = prefs.getBoolean("start_on_boot", false);
+        if (VpnService.prepare(ctx) != null) return;
+        if (boot) {
+            // Fail closed first, then connect last profile (kill switch respected).
+            if (kill) VpnController.get(ctx).startBlackhole();
+            ProfileStore store = new ProfileStore(ctx);
+            ProfileStore.Profile p = store.byId(store.activeId());
+            if (p != null) VpnController.get(ctx).connect(p);
+        } else if (kill && desired) {
             VpnController.get(ctx).startBlackhole();
         }
     }

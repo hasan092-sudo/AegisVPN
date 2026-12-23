@@ -1,7 +1,7 @@
-# Shahriar VPN (Android) v1.1.0
+# Shahriar VPN (Android) v1.2.0
 
-Shahriar's own WireGuard VPN client. English UI, premium dark design
-(layered glass, animated connect ring, bottom navigation), no ads,
+Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
+aurora + dotted world map, glass cards), no ads,
 no analytics, no traffic logging.
 
 - Real tunnel: official WireGuard Android tunnel library
@@ -24,16 +24,23 @@ no analytics, no traffic logging.
   bypass, IPv6 leak block, split tunneling (exclude apps),
   auto-connect on untrusted Wi-Fi + trusted list, auto-reconnect on
   network change, IP + DNS leak check, speed/ping test.
+- Backend reliability: truthful status (Connected only with recent
+  handshake), background watchdog, automatic failover to next fastest
+  saved server (blackhole during switch), smart reconnect backoff,
+  auto-MTU 1280, keepalive 25s default, DNS through tunnel, health
+  score from measured handshake/ping, battery-exemption flow +
+  iQOO/vivo autostart guide, start-on-boot option.
 - Not included (need paid servers, would be fake): Secure Core/multi-hop,
   streaming servers, port forwarding, stealth/obfuscated servers,
   dedicated IP.
 
 Mock screenshots (labelled mocks, not phone screenshots):
-mock-home.png, mock-profiles.png, mock-tools.png.
+mock-home.png, mock-profiles.png, mock-tools.png, mock-settings.png,
+mock-logo.png.
 
 Build: `bash build.sh` (JDK 17 + Android SDK in ~/workspace/toolchain,
 build-tools 35.0.0). Signing keystore in ~/.shahriar-vpn-keys/ (keep safe,
-never share). Unit tests: 36, incl. real WireGuard config parser checks.
+never share). Unit tests: 40, incl. real WireGuard config parser checks.
 
 Phone-only paths untested until Shahriar confirms: real tunnel to a
 Proton/Oracle server, kill-switch leak test on device, Wi-Fi auto-connect,

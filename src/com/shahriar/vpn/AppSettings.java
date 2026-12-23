@@ -39,6 +39,13 @@ public final class AppSettings {
     public boolean blockIpv6() { return prefs.getBoolean("block_ipv6", true); }
     public void setBlockIpv6(boolean b) { prefs.edit().putBoolean("block_ipv6", b).apply(); }
 
+    public boolean autoMtu() { return prefs.getBoolean("auto_mtu", true); }
+    public void setAutoMtu(boolean b) { prefs.edit().putBoolean("auto_mtu", b).apply(); }
+    public boolean autoFailover() { return prefs.getBoolean("auto_failover", true); }
+    public void setAutoFailover(boolean b) { prefs.edit().putBoolean("auto_failover", b).apply(); }
+    public boolean startOnBoot() { return prefs.getBoolean("start_on_boot", false); }
+    public void setStartOnBoot(boolean b) { prefs.edit().putBoolean("start_on_boot", b).apply(); }
+
     public boolean autoWifi() { return prefs.getBoolean("auto_wifi", false); }
     public void setAutoWifi(boolean b) { prefs.edit().putBoolean("auto_wifi", b).apply(); }
 
@@ -50,8 +57,15 @@ public final class AppSettings {
     }
 
     public String applyTo(String conf) {
-        return Logic.applySettings(conf, dnsValue(), mtu(), keepalive(),
-                lanBypass(), blockIpv6());
+        // Tuned defaults: keepalive 25s keeps NAT mappings alive on mobile
+        // networks (fewer silent drops); auto-MTU 1280 avoids fragmentation
+        // blackholes on PPPoE/mobile paths. User values always win.
+        int ka = keepalive() > 0 ? keepalive() : 25;
+        int m = mtu() > 0 ? mtu() : (autoMtu() ? 1280 : 0);
+        String dns = dnsValue();
+        if (dns.isEmpty() && Logic.configValue(conf, "DNS") == null)
+            dns = "1.1.1.1, 1.0.0.1"; // fast resolver, always through tunnel
+        return Logic.applySettings(conf, dns, m, ka, lanBypass(), blockIpv6());
     }
 
     public static String joinSsids(Set<String> s) {
