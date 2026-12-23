@@ -14,6 +14,8 @@ import android.os.Build;
 public final class Notify {
     public static final String ACTION_TOGGLE = "com.shahriar.vpn.NOTIFY_TOGGLE";
     public static final String ACTION_PAUSE = "com.shahriar.vpn.NOTIFY_PAUSE";
+    public static final String ACTION_DISCONNECT = "com.shahriar.vpn.NOTIFY_DISCONNECT";
+    public static final String ACTION_RECONNECT = "com.shahriar.vpn.NOTIFY_RECONNECT";
     private static final String CHANNEL = "vpn_status";
     private static final int ID = 42;
 
@@ -45,16 +47,30 @@ public final class Notify {
         Intent pause = new Intent(ctx, ActionReceiver.class).setAction(ACTION_PAUSE);
         PendingIntent pausePi = PendingIntent.getBroadcast(ctx, 12, pause,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        // Disconnect/restore exists in EVERY non-off state (connected,
+        // reconnecting, blocked, paused) — the user can never be trapped.
+        Logic.UiState state = VpnController.get(ctx).uiState();
+        boolean canDisconnect = Logic.hasDisconnectRestore(state);
         b.setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(text)
-                .setOngoing(up)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setOngoing(up || canDisconnect)
                 .setContentIntent(openPi)
                 .addAction(new Notification.Action.Builder(null,
-                        up ? "Disconnect" : "Connect", togglePi).build())
-                .addAction(new Notification.Action.Builder(null,
-                        VpnController.get(ctx).pauseUntilMs() > System.currentTimeMillis()
-                                ? "Resume now" : "Pause 15 min", pausePi).build());
+                        canDisconnect ? "Disconnect — restore internet" : "Connect",
+                        togglePi).build());
+        if (state == Logic.UiState.BLOCKED || state == Logic.UiState.RECONNECTING) {
+            Intent rec = new Intent(ctx, ActionReceiver.class).setAction(ACTION_RECONNECT);
+            b.addAction(new Notification.Action.Builder(null, "Reconnect",
+                    PendingIntent.getBroadcast(ctx, 13, rec,
+                            PendingIntent.FLAG_UPDATE_CURRENT
+                                    | PendingIntent.FLAG_IMMUTABLE)).build());
+        } else if (state == Logic.UiState.CONNECTED || state == Logic.UiState.PAUSED) {
+            b.addAction(new Notification.Action.Builder(null,
+                    state == Logic.UiState.PAUSED ? "Resume now" : "Pause 15 min",
+                    pausePi).build());
+        }
         try { nm.notify(ID, b.build()); } catch (Exception ignored) { }
     }
 
@@ -70,12 +86,22 @@ public final class Notify {
             VpnController ctl = VpnController.get(ctx);
             if (ACTION_PAUSE.equals(intent.getAction())) {
                 if (ctl.pauseUntilMs() > System.currentTimeMillis()) ctl.resumeNow();
-                else ctl.pauseTimed(15);
+                else if (ctl.isTunnelUp()) ctl.pauseTimed(15);
+                return;
+            }
+            if (ACTION_DISCONNECT.equals(intent.getAction())) {
+                ctl.disconnectAndRestore();
+                return;
+            }
+            if (ACTION_RECONNECT.equals(intent.getAction())) {
+                if (VpnService.prepare(ctx) == null) ctl.reconnectNow();
+                else ctx.startActivity(new Intent(ctx, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 return;
             }
             if (!ACTION_TOGGLE.equals(intent.getAction())) return;
-            if (ctl.isTunnelUp()) {
-                ctl.disconnect();
+            if (Logic.hasDisconnectRestore(ctl.uiState())) {
+                ctl.disconnectAndRestore();
             } else {
                 ProfileStore store = new ProfileStore(ctx);
                 ProfileStore.Profile p = store.byId(store.activeId());

@@ -172,6 +172,21 @@ public final class TestMain {
         check("SG".equals(Logic.codeForCountry("Singapore")), "code for country");
         check(Logic.countryNames().length >= 40, "country picker list");
         check("USA".equals(Logic.guessCountry("us-free-1.protonvpn.net:51820")), "guess USA");
+        // v1.4.1 state -> actions: disconnect/restore in every non-off state
+        for (Logic.UiState st : new Logic.UiState[]{Logic.UiState.CONNECTED,
+                Logic.UiState.RECONNECTING, Logic.UiState.BLOCKED, Logic.UiState.PAUSED})
+            check(Logic.hasDisconnectRestore(st), "disconnect/restore in " + st);
+        check(!Logic.hasDisconnectRestore(Logic.UiState.OFF), "off has connect only");
+        check(Logic.actionsFor(Logic.UiState.BLOCKED).contains(Logic.UiAction.RECONNECT),
+                "blocked has reconnect");
+        check(Logic.actionsFor(Logic.UiState.BLOCKED).size() == 2, "blocked two big actions");
+        check(Logic.actionsFor(Logic.UiState.PAUSED).contains(Logic.UiAction.RESUME),
+                "paused has resume");
+        check(Logic.actionsFor(Logic.UiState.CONNECTED).contains(Logic.UiAction.PAUSE),
+                "connected has pause");
+        check("Disconnect — restore internet".equals(
+                Logic.actionLabel(Logic.UiAction.DISCONNECT_RESTORE)), "restore label clear");
+        check("Reconnect".equals(Logic.actionLabel(Logic.UiAction.RECONNECT)), "reconnect label");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

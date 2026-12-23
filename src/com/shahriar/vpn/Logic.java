@@ -10,6 +10,38 @@ public final class Logic {
 
     public enum KillAction { NONE, BLOCK_TRAFFIC, UNBLOCK }
 
+    /** Every state the user can be in. Disconnect/restore must exist in all
+     *  of them except OFF, so the kill switch can never trap the user. */
+    public enum UiState { OFF, CONNECTED, RECONNECTING, BLOCKED, PAUSED }
+    public enum UiAction { CONNECT, RECONNECT, RESUME, PAUSE, DISCONNECT_RESTORE }
+
+    public static List<UiAction> actionsFor(UiState s) {
+        List<UiAction> a = new ArrayList<>();
+        switch (s) {
+            case OFF: a.add(UiAction.CONNECT); break;
+            case CONNECTED:
+                a.add(UiAction.PAUSE); a.add(UiAction.DISCONNECT_RESTORE); break;
+            case RECONNECTING:
+            case BLOCKED:
+                a.add(UiAction.RECONNECT); a.add(UiAction.DISCONNECT_RESTORE); break;
+            case PAUSED:
+                a.add(UiAction.RESUME); a.add(UiAction.DISCONNECT_RESTORE); break;
+        }
+        return a;
+    }
+    public static boolean hasDisconnectRestore(UiState s) {
+        return actionsFor(s).contains(UiAction.DISCONNECT_RESTORE);
+    }
+    public static String actionLabel(UiAction a) {
+        switch (a) {
+            case CONNECT: return "Connect";
+            case RECONNECT: return "Reconnect";
+            case RESUME: return "Resume VPN";
+            case PAUSE: return "Pause VPN";
+            default: return "Disconnect — restore internet";
+        }
+    }
+
     /**
      * Kill-switch decision. Fail-closed: whenever the kill switch is armed and
      * the real tunnel is not up, traffic must be blackholed. Only an explicit

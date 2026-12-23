@@ -29,8 +29,8 @@ public final class VpnTileService extends TileService {
 
     @Override public void onClick() {
         VpnController ctl = VpnController.get(this);
-        if (ctl.isTunnelUp()) {
-            ctl.disconnect();
+        if (Logic.hasDisconnectRestore(ctl.uiState())) {
+            ctl.disconnectAndRestore();
         } else {
             ProfileStore store = new ProfileStore(this);
             ProfileStore.Profile p = store.byId(store.activeId());

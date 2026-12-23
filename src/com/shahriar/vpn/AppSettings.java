@@ -59,6 +59,17 @@ public final class AppSettings {
     public void setAutoFailover(boolean b) { prefs.edit().putBoolean("auto_failover", b).apply(); }
     public boolean startOnBoot() { return prefs.getBoolean("start_on_boot", false); }
     public void setStartOnBoot(boolean b) { prefs.edit().putBoolean("start_on_boot", b).apply(); }
+    /** All-day mode preset: real switches only — auto-failover/reconnect,
+     *  start on boot, status notification. Battery exemption is prompted
+     *  separately because Android requires the user's own tap. */
+    public boolean allDayMode() { return prefs.getBoolean("all_day_mode", false); }
+    public void setAllDayMode(boolean b) {
+        SharedPreferences.Editor e = prefs.edit().putBoolean("all_day_mode", b);
+        if (b) e.putBoolean("auto_failover", true)
+                .putBoolean("start_on_boot", true)
+                .putBoolean("status_notification", true);
+        e.apply();
+    }
 
     public boolean autoWifi() { return prefs.getBoolean("auto_wifi", false); }
     public void setAutoWifi(boolean b) { prefs.edit().putBoolean("auto_wifi", b).apply(); }

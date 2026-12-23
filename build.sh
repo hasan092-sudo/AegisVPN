@@ -7,7 +7,7 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$HOME/workspace/toolchain/android-sdk
 BT=$SDK/build-tools/35.0.0
 AJAR=$SDK/platforms/android-34/android.jar
-VER=1.4.0; CODE=5
+VER=1.4.1; CODE=6
 OUT=../ShahriarVPN-v$VER.apk
 
 rm -rf build && mkdir -p build/classes build/dex build/gen build/aar build/test-classes
@@ -60,8 +60,8 @@ $BT/apksigner sign --ks "$KEYDIR/shahriar-vpn.keystore" --ks-pass "pass:$PASS" \
   --key-pass "pass:$PASS" --out "$OUT" build/aligned.apk
 
 echo "== verify =="
-$BT/apksigner verify --verbose "$OUT" | head -6
-BADGE=$($BT/aapt2 dump badging "$OUT" | head -3); echo "$BADGE"
+$BT/apksigner verify --verbose "$OUT" | sed -n "1,6p"
+BADGE=$($BT/aapt2 dump badging "$OUT" | sed -n "1,3p"); echo "$BADGE"
 echo "$BADGE" | grep -q "name='com.shahriar.vpn' versionCode='$CODE' versionName='$VER'" \
   || { echo "BADGING MISMATCH"; exit 1; }
 $BT/aapt2 dump badging "$OUT" | grep -E "native-code|launchable|sdkVersion|targetSdk" || true

@@ -65,13 +65,13 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.4 — multiple choice everywhere + auto server detection.
+ * Shahriar VPN v1.4.1 — disconnect/restore always obvious + all-day reliability.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8;
-    public static final String VERSION = "1.4.0";
+    public static final String VERSION = "1.4.1";
     private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -92,7 +92,8 @@ public final class MainActivity extends Activity {
     private Ui.HeroView hero;
     private TextView statusTitle, statusSub, ipValue, ipSub;
     private TextView statDown, statUp, statSession, statHandshake;
-    private LinearLayout homeProfiles, killBanner;
+    private LinearLayout homeProfiles, killBanner, homeActions;
+    private String homeActionState = "";
     private Ui.ToggleView killToggle;
     private TextView killState, alwaysOnText, healthText;
     // Profiles refs
@@ -154,12 +155,14 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onResume() {
-        super.onResume(); refresh();
+        super.onResume(); refresh(); startPolling();
         int tmo = settings.appLockTimeoutMin();
         if (tmo > 0 && lastUnlockMs > 0
                 && System.currentTimeMillis() - lastUnlockMs > tmo * 60000L) maybeAppLock();
     }
-    @Override protected void onPause() { lastUnlockMs = System.currentTimeMillis(); super.onPause(); }
+    @Override protected void onPause() {
+        lastUnlockMs = System.currentTimeMillis(); polling = false; super.onPause();
+    }
     @Override protected void onDestroy() { polling = false; super.onDestroy(); }
 
     private void maybeAppLock() {
@@ -423,6 +426,12 @@ public final class MainActivity extends Activity {
         statusSub = tv("", 14, Ui.MUTED, false);
         statusSub.setGravity(Gravity.CENTER);
         root.addView(statusSub);
+        // Big obvious state actions: Reconnect / Disconnect-restore are
+        // always here in connected/reconnecting/blocked/paused states.
+        homeActions = new LinearLayout(this);
+        homeActions.setOrientation(LinearLayout.VERTICAL);
+        root.addView(homeActions);
+        homeActionState = "";
 
         killBanner = card(root);
         LinearLayout kb = rowOf(killBanner);
@@ -431,6 +440,12 @@ public final class MainActivity extends Activity {
         killState = tv("", 14.5f, Ui.TEXT, true);
         killState.setPadding(dp(12), 0, 0, 0);
         kb.addView(killState, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView bannerReconnect = pillButton(killBanner, "Reconnect", true,
+                v -> { toast("Reconnecting…"); ctl.reconnectNow(); refresh(); });
+        bannerReconnect.setTextColor(Ui.ON_ACCENT);
+        TextView bannerDisconnect = pillButton(killBanner,
+                "Disconnect — restore internet", false, v -> confirmRestore());
+        bannerDisconnect.setTextColor(Ui.DANGER);
         killBanner.setVisibility(View.GONE);
 
         // Server selector chips
@@ -441,14 +456,6 @@ public final class MainActivity extends Activity {
         TextView fastest = pillButton(root, "Fastest server — auto-select", false,
                 v -> fastestServer(true));
         fastest.setTextColor(Ui.ACCENT);
-        long pauseLeft = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
-        if (pauseLeft > 0) {
-            TextView paused = pillButton(root, "VPN paused — " + (pauseLeft / 60000 + 1)
-                    + " min left. Tap to resume now", true, v -> { ctl.resumeNow(); toast("Resuming VPN…"); refresh(); });
-            paused.setTextColor(Ui.ON_ACCENT);
-        } else {
-            pillButton(root, "Pause VPN (5 / 15 / 30 min)", false, v -> pauseDialog());
-        }
 
         // Stats grid
         sectionTitle(root, "LIVE SESSION");
@@ -880,6 +887,17 @@ public final class MainActivity extends Activity {
 
         sectionTitle(root, "BACKGROUND RELIABILITY");
         LinearLayout bg = card(root);
+        switchRow(bg, Ui.IconView.BOLT, "All-day mode",
+                "Stay connected all day: auto-reconnect + automatic failover "
+                        + "+ start on boot + status notification, together. "
+                        + "Battery exemption is asked next (Android needs your tap).",
+                settings.allDayMode(), on -> {
+                    settings.setAllDayMode(on);
+                    toast(on ? "All-day mode ON" : "All-day mode OFF (individual settings kept)");
+                    if (on && !isBatteryExempt()) requestBatteryExempt();
+                    refresh();
+                });
+        divider(bg);
         boolean exempt = isBatteryExempt();
         bg.addView(tv(exempt
                 ? "Battery optimization: exempt — Android will not kill the VPN in background."
@@ -978,7 +996,7 @@ public final class MainActivity extends Activity {
         pillButton(app, "Check for updates", false, v -> checkUpdate());
         pillButton(app, "Help & FAQ", false, v -> showHelp());
         pillButton(app, "About Shahriar VPN", false, v -> showAbout());
-        TextView ver = tv("Shahriar VPN v1.4.0  •  WireGuard  •  No ads, no tracking",
+        TextView ver = tv("Shahriar VPN v1.4.1  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1048,19 +1066,23 @@ public final class MainActivity extends Activity {
             }
             statusSub.setText(active == null
                     ? "Import a server profile to get started"
-                    : (up ? "Protected via " : blocked
-                            ? "Kill Switch is holding your traffic — reconnect via "
-                            : "Tap the ring to connect via ")
+                    : blocked
+                        ? "Internet is blocked on purpose so your real IP never "
+                          + "leaks. Tap Reconnect, or Disconnect below to restore internet."
+                    : (up ? "Protected via " : "Tap the ring to connect via ")
                       + active.name
                       + (active.country.isEmpty() ? "" : "  •  " + active.country));
+            renderHomeActions();
             if (killToggle != null && killToggle.isOn() != ctl.isKillSwitchOn())
                 killToggle.setOn(ctl.isKillSwitchOn(), false);
             boolean revoked = prefs.getBoolean("kill_revoked", false);
             if (blocked || revoked) {
                 killBanner.setVisibility(View.VISIBLE);
                 killState.setText(blocked
-                        ? "Kill Switch blocking internet — real IP hidden. "
-                          + "Reconnect, or turn Kill Switch off below."
+                        ? "Why is internet blocked? The VPN is down and Kill Switch "
+                          + "is protecting you, so your real IP cannot leak. "
+                          + "Choose Reconnect, or Disconnect to restore internet "
+                          + "(your real IP will then be visible)."
                         : "Warning: another VPN/system removed the Kill Switch. "
                           + "Enable Block connections without VPN in Android settings.");
             } else killBanner.setVisibility(View.GONE);
@@ -1080,8 +1102,10 @@ public final class MainActivity extends Activity {
                         : blocked ? "Shahriar VPN — Blocked by Kill Switch"
                         : "Shahriar VPN — Off",
                 up && active != null ? active.name + "  •  tap to open"
-                        : blocked ? "Internet blocked so your real IP never leaks"
-                        : "Tap Connect to protect your connection", up);
+                        : blocked ? "Internet blocked on purpose so your real IP "
+                                + "never leaks. Reconnect, or Disconnect to restore."
+                        : "Tap Connect to protect your connection",
+                ctl.uiState() != Logic.UiState.OFF);
     }
 
     private void renderHomeProfiles(ProfileStore.Profile active) {
@@ -1162,6 +1186,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startPolling() {
+        if (polling) return;
         polling = true;
         Executors.newSingleThreadExecutor().execute(() -> {
             while (polling) {
@@ -1201,8 +1226,48 @@ public final class MainActivity extends Activity {
     }
 
     // ---------------- connect / ping / fastest ----------------
+    /** Big state actions under the hero, rebuilt only when state changes. */
+    private void renderHomeActions() {
+        if (homeActions == null) return;
+        Logic.UiState state = ctl.uiState();
+        String key = state.name();
+        if (key.equals(homeActionState) && homeActions.getChildCount() > 0) return;
+        homeActionState = key;
+        homeActions.removeAllViews();
+        for (Logic.UiAction a : Logic.actionsFor(state)) {
+            boolean primary = a != Logic.UiAction.DISCONNECT_RESTORE;
+            TextView b = pillButton(homeActions, Logic.actionLabel(a), primary, v -> {
+                switch (a) {
+                    case CONNECT: onConnectTap(); break;
+                    case RECONNECT: toast("Reconnecting…"); ctl.reconnectNow(); refresh(); break;
+                    case RESUME: ctl.resumeNow(); toast("Resuming VPN…"); refresh(); break;
+                    case PAUSE: pauseDialog(); break;
+                    case DISCONNECT_RESTORE: confirmRestore(); break;
+                }
+            });
+            if (a == Logic.UiAction.DISCONNECT_RESTORE) b.setTextColor(Ui.DANGER);
+            if (primary) b.setTextColor(Ui.ON_ACCENT);
+        }
+    }
+
+    /** Explicit escape: never trap the user behind the kill switch. */
+    private void confirmRestore() {
+        dialog().setTitle("Disconnect and restore internet?")
+            .setMessage("The VPN and Kill Switch blocking will stop and normal "
+                    + "internet will return immediately.\n\n"
+                    + "Your real IP will then be visible to websites and apps. "
+                    + "Kill Switch re-arms automatically next time you connect.")
+            .setPositiveButton("Disconnect — restore internet", (d, w) -> {
+                ctl.disconnectAndRestore();
+                toast("Disconnected — internet restored");
+                ui.postDelayed(this::refresh, 500);
+            })
+            .setNegativeButton("Stay protected", null)
+            .show();
+    }
+
     private void onConnectTap() {
-        if (ctl.isTunnelUp()) { ctl.disconnect(); refresh(); return; }
+        if (Logic.hasDisconnectRestore(ctl.uiState())) { confirmRestore(); return; }
         ProfileStore.Profile active = store.byId(store.activeId());
         if (active == null) {
             toast("Import a server profile first");
@@ -1215,6 +1280,25 @@ public final class MainActivity extends Activity {
             toast("Allow the Android VPN permission, then tap Connect again");
             return;
         }
+        if (!isBatteryExempt() && !prefs.getBoolean("battery_prompted", false)) {
+            prefs.edit().putBoolean("battery_prompted", true).apply();
+            dialog().setTitle("Stay connected all day?")
+                .setMessage("iQOO/vivo battery saving can kill the VPN in the "
+                        + "background and break net in other apps.\n\n"
+                        + "Allow unrestricted battery for Shahriar VPN so it "
+                        + "stays connected all day?")
+                .setPositiveButton("Allow unrestricted battery", (d, w) -> {
+                    requestBatteryExempt();
+                    doConnect(active);
+                })
+                .setNegativeButton("Connect anyway", (d, w) -> doConnect(active))
+                .show();
+            return;
+        }
+        doConnect(active);
+    }
+
+    private void doConnect(ProfileStore.Profile active) {
         connecting = true;
         refresh();
         ctl.connect(active);
@@ -1687,7 +1771,7 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("Delete", (d, w) -> {
                         for (ProfileStore.Profile p : sel) {
                             if (ctl.isTunnelUp() && p.id.equals(ctl.currentProfileId()))
-                                ctl.disconnect();
+                                ctl.disconnectAndRestore();
                             store.delete(p);
                         }
                         selectedIds.clear();
@@ -1747,7 +1831,7 @@ public final class MainActivity extends Activity {
                     .setMessage(p.name + " profile will be deleted.")
                     .setPositiveButton("Delete", (dd, w) -> {
                         if (ctl.isTunnelUp() && p.id.equals(ctl.currentProfileId()))
-                            ctl.disconnect();
+                            ctl.disconnectAndRestore();
                         store.delete(p);
                         refresh();
                     })
@@ -1946,7 +2030,7 @@ public final class MainActivity extends Activity {
         ksResult.setTextColor(Ui.MUTED);
         ksResult.setText("Step 2: simulating sudden drop…\nStep 3: trying to reach the internet…");
         AppLog.log(this, "Kill switch test: simulating drop");
-        ctl.disconnect();
+        ctl.simulateDrop();
         Executors.newSingleThreadExecutor().execute(() -> {
             try { Thread.sleep(2500); } catch (InterruptedException ignored) { }
             NetCheck.IpInfo info = NetCheck.publicIp();
@@ -2258,7 +2342,7 @@ public final class MainActivity extends Activity {
     private void showHelp() {
         dialog().setTitle("Help & FAQ")
             .setMessage("VPN will not connect?\n• Disconnect any other VPN (Android allows one at a time).\n• Allow the Android VPN permission.\n• Try Fastest server, or another country.\n\n"
-                + "No internet after disconnect?\nThat is Kill Switch protecting you. Reconnect, or turn Kill Switch OFF on Home. Emergency: Settings → VPN → Shahriar VPN → Block connections without VPN OFF.\n\n"
+                + "No internet / blocked?\nThat is Kill Switch protecting you so your real IP never leaks. On Home tap Reconnect, or tap the big Disconnect — restore internet button (also in the notification, widget and Quick Settings tile). Emergency: Settings → VPN → Shahriar VPN → Block connections without VPN OFF.\n\n"
                 + "Net breaks in other apps?\nEnable battery exemption + autostart guide in Settings → Background reliability.\n\n"
                 + "Is data unlimited?\nWith Proton free profiles, yes — no daily cap, one connection at a time. Speed depends on the free server load and your line.\n\n"
                 + "What is NOT included?\nSecure Core, streaming servers, port forwarding and dedicated IP need paid servers — this app never fakes them.")

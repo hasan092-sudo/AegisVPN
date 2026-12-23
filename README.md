@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.4.0
+# Shahriar VPN (Android) v1.4.1
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -36,11 +36,11 @@ no analytics, no traffic logging.
 
 Mock screenshots (labelled mocks, not phone screenshots):
 mock-home.png, mock-profiles.png, mock-tools.png, mock-settings.png,
-mock-logo.png, mock-multi-import.png, mock-multi-select.png.
+mock-logo.png, mock-multi-import.png, mock-multi-select.png, mock-blocked.png.
 
 Build: `bash build.sh` (JDK 17 + Android SDK in ~/workspace/toolchain,
 build-tools 35.0.0). Signing keystore in ~/.shahriar-vpn-keys/ (keep safe,
-never share). Unit tests: 82, incl. real WireGuard config parser checks.
+never share). Unit tests: 93, incl. real WireGuard config parser checks.
 
 Phone-only paths untested until Shahriar confirms: real tunnel to a
 Proton/Oracle server, kill-switch leak test on device, Wi-Fi auto-connect,
@@ -69,3 +69,14 @@ server" with a country picker, and a real IP check after connecting
 auto-labels it. Duplicate detection (same endpoint + public key) with
 replace/keep-both choice. Older profiles with empty country are
 auto-labelled on launch when detection is certain.
+
+v1.4.1 urgent fix: Disconnect/restore can never be hidden. Home shows big
+Reconnect + "Disconnect — restore internet" buttons in blocked state (also
+in the blocked banner, status + kill-switch notifications, widget and Quick
+Settings tile); connected/reconnecting/paused states expose Disconnect too.
+Restore stops tunnel + blackhole immediately and explains the real IP will
+show; kill switch re-arms on next connect. Watchdog now also recovers from
+the blocked state itself (failover/reconnect) instead of leaving net blocked.
+All-day mode preset (auto-reconnect/failover + start on boot + notification,
+battery-exemption prompt on first connect / when enabling All-day mode),
+aurora/hero animation only while on screen, stats polling only in foreground.

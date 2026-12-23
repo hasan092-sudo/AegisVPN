@@ -126,7 +126,9 @@ public final class Ui {
                         Color.green(bc), Color.blue(bc)));
                 cv.drawPath(bp, band);
             }
-            postInvalidateDelayed(60);
+            // Aurora animates only while actually on screen (battery).
+            if (isShown() && getWindowVisibility() == View.VISIBLE)
+                postInvalidateDelayed(80);
             // dotted world map, upper third, very quiet
             float mapW = w * 1.04f, mapH = mapW * 0.46f, ox = -w * 0.02f, oy = h * 0.11f;
             float step = mapW / 46f;
@@ -278,7 +280,9 @@ public final class Ui {
             if (!dark) p.setColor(STROKE);
             cv.drawCircle(cx, cy, discR - dp(1), p);
             drawLogo(cv, cx, cy, discR * 1.18f, dark);
-            if (state == ON || state == CONNECTING) postInvalidateDelayed(33);
+            if ((state == ON || state == CONNECTING) && isShown()
+                    && getWindowVisibility() == View.VISIBLE)
+                postInvalidateDelayed(50);
         }
         private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
     }

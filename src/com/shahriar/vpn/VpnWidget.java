@@ -21,8 +21,8 @@ public final class VpnWidget extends AppWidgetProvider {
         super.onReceive(ctx, intent);
         if (intent != null && ACTION_TOGGLE.equals(intent.getAction())) {
             VpnController ctl = VpnController.get(ctx);
-            if (ctl.isTunnelUp()) {
-                ctl.disconnect();
+            if (Logic.hasDisconnectRestore(ctl.uiState())) {
+                ctl.disconnectAndRestore();
             } else {
                 ProfileStore store = new ProfileStore(ctx);
                 ProfileStore.Profile p = store.byId(store.activeId());
@@ -42,13 +42,17 @@ public final class VpnWidget extends AppWidgetProvider {
     private RemoteViews views(Context ctx) {
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_vpn);
         VpnController ctl = VpnController.get(ctx);
-        boolean up = ctl.isTunnelUp();
-        boolean paused = ctl.pauseUntilMs() > System.currentTimeMillis();
+        Logic.UiState s = ctl.uiState();
         rv.setTextViewText(R.id.widget_status,
-                paused ? "Shahriar VPN — Paused"
-                   : up ? "Shahriar VPN — Connected"
-                   : ctl.isBlocked() ? "Shahriar VPN — Blocked" : "Shahriar VPN — Off");
-        rv.setTextViewText(R.id.widget_button, up ? "Disconnect" : "Connect");
+                s == Logic.UiState.PAUSED ? "Shahriar VPN — Paused"
+                   : s == Logic.UiState.CONNECTED ? "Shahriar VPN — Connected"
+                   : s == Logic.UiState.RECONNECTING ? "Shahriar VPN — Reconnecting"
+                   : s == Logic.UiState.BLOCKED
+                        ? "Shahriar VPN — Blocked by Kill Switch"
+                        : "Shahriar VPN — Off");
+        rv.setTextViewText(R.id.widget_button,
+                Logic.hasDisconnectRestore(s)
+                        ? "Disconnect — restore internet" : "Connect");
         Intent toggle = new Intent(ctx, VpnWidget.class).setAction(ACTION_TOGGLE);
         PendingIntent pi = PendingIntent.getBroadcast(ctx, 0, toggle,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

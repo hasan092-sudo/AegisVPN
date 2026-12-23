@@ -35,6 +35,10 @@ public final class VpnController {
     private volatile int reconnectAttempt = 0;
     private volatile long nextAttemptMs = 0;
     private volatile boolean switching = false;
+    private final java.util.concurrent.ExecutorService exec =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "vpn-ctl"); t.setDaemon(true); return t;
+            });
 
     private void recordSession() {
         if (sessionStartMs > 0) {
@@ -47,19 +51,35 @@ public final class VpnController {
         }
     }
     private void notifyState() {
-        int h = health();
-        boolean up = h == HEALTH_CONNECTED;
+        Logic.UiState s = uiState();
         Notify.update(app,
-                up ? "Shahriar VPN — Connected"
-                        : h == HEALTH_STALE ? "Shahriar VPN — Reconnecting"
-                        : isBlocked() ? "Shahriar VPN — Blocked by Kill Switch"
+                s == Logic.UiState.CONNECTED ? "Shahriar VPN — Connected"
+                        : s == Logic.UiState.RECONNECTING ? "Shahriar VPN — Reconnecting"
+                        : s == Logic.UiState.BLOCKED ? "Shahriar VPN — Blocked by Kill Switch"
+                        : s == Logic.UiState.PAUSED ? "Shahriar VPN — Paused"
                         : "Shahriar VPN — Off",
-                up ? currentProfileName + "  •  handshake " + handshakeAgeSec() + "s ago"
-                        : h == HEALTH_STALE
-                            ? "Server not answering — switching safely, no leak"
-                        : isBlocked() ? "Internet blocked so your real IP never leaks"
+                s == Logic.UiState.CONNECTED
+                            ? currentProfileName + "  •  handshake " + handshakeAgeSec() + "s ago"
+                        : s == Logic.UiState.RECONNECTING
+                            ? "Server not answering — switching safely, no leak. "
+                              + "Tap Disconnect to restore internet."
+                        : s == Logic.UiState.BLOCKED
+                            ? "Internet is blocked on purpose so your real IP never "
+                              + "leaks. Reconnect, or tap Disconnect to restore internet."
+                        : s == Logic.UiState.PAUSED
+                            ? "Paused — real IP is visible. Resume, or tap Disconnect."
                         : "Tap Connect to protect your connection",
-                up || h == HEALTH_STALE || isBlocked());
+                s != Logic.UiState.OFF);
+    }
+
+    /** Single source of truth for UI/notification/widget/tile actions. */
+    public Logic.UiState uiState() {
+        if (pauseUntilMs() > System.currentTimeMillis()) return Logic.UiState.PAUSED;
+        int h = health();
+        if (h == HEALTH_CONNECTED) return Logic.UiState.CONNECTED;
+        if (h == HEALTH_STALE) return Logic.UiState.RECONNECTING;
+        if (h == HEALTH_BLOCKED) return Logic.UiState.BLOCKED;
+        return Logic.UiState.OFF;
     }
 
     public static final int HEALTH_OFF = 0, HEALTH_CONNECTED = 1,
@@ -157,6 +177,11 @@ public final class VpnController {
                     if (h == HEALTH_STALE || netMoved) {
                         AppLog.log(app, "Watchdog: handshake stale — failover");
                         failover();
+                    } else if (h == HEALTH_BLOCKED) {
+                        // Tunnel died and kill switch is holding traffic:
+                        // recover by ourselves instead of leaving net blocked.
+                        AppLog.log(app, "Watchdog: blocked — reconnecting/failover");
+                        failover();
                     } else if (h == HEALTH_OFF && !isBlocked()) {
                         AppLog.log(app, "Watchdog: tunnel down — reconnecting");
                         reconnectActive();
@@ -214,7 +239,7 @@ public final class VpnController {
         Notify.update(app, "Shahriar VPN — Switching server",
                 "Old server stopped answering. Moving to " + target.name
                         + " — traffic blocked during switch.", true);
-        Executors.newSingleThreadExecutor().execute(() -> {
+        exec.execute(() -> {
             try {
                 recordSession();
                 try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
@@ -304,13 +329,19 @@ public final class VpnController {
         return tunnelUp;
     }
 
-    public boolean isKillSwitchOn() { return prefs.getBoolean("killswitch", true); }
+    /** Effective kill switch: armed setting and not suspended by an explicit
+     *  user "Disconnect — restore internet" (re-arms on next connect). */
+    public boolean isKillSwitchOn() {
+        return prefs.getBoolean("killswitch", true)
+                && !prefs.getBoolean("kill_suspended", false);
+    }
     public boolean isBlocked() { return BlackholeService.isRunning(); }
     public String lastError() { return lastError; }
     public String currentProfileId() { return currentProfileId; }
 
     public void setKillSwitch(boolean on) {
-        prefs.edit().putBoolean("killswitch", on).apply();
+        prefs.edit().putBoolean("killswitch", on)
+                .putBoolean("kill_suspended", false).apply();
         if (!on) {
             // Explicit user disarm: the only way traffic is unblocked.
             stopBlackhole();
@@ -322,7 +353,9 @@ public final class VpnController {
     }
 
     public void connect(ProfileStore.Profile p) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        prefs.edit().putBoolean("kill_suspended", false).remove("pause_until").apply();
+        trustedPause = false;
+        exec.execute(() -> {
             try {
                 lastError = null;
                 currentProfileId = p.id;
@@ -352,9 +385,45 @@ public final class VpnController {
         });
     }
 
-    /** User pressed disconnect. With kill switch armed this BLOCKS traffic. */
+    /** Explicit user disconnect that ALWAYS restores internet immediately:
+     *  tunnel down, blackhole stopped, desired-connected cleared, kill
+     *  switch suspended until next connect. Never traps the user. */
+    public void disconnectAndRestore() {
+        prefs.edit().putBoolean("desired_connected", false)
+                .putBoolean("kill_suspended", true)
+                .remove("pause_until").apply();
+        trustedPause = false;
+        switching = false;
+        exec.execute(() -> {
+            recordSession();
+            try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
+            catch (Exception ignored) { }
+            tunnelUp = false;
+            sessionStartMs = 0;
+            stopBlackhole();
+            AppLog.log(app, "Disconnected by user — internet restored "
+                    + "(real IP visible, kill switch re-arms on next connect)");
+            notifyState();
+            notifyListener();
+        });
+    }
+
+    /** Reconnect the active profile now (from blocked/reconnecting/paused). */
+    public void reconnectNow() {
+        prefs.edit().putBoolean("kill_suspended", false).remove("pause_until").apply();
+        trustedPause = false;
+        nextAttemptMs = 0;
+        reconnectAttempt = 0;
+        ProfileStore.Profile p = new ProfileStore(app).byId(prefs.getString("active", null));
+        if (p != null) connect(p);
+        else notifyListener();
+    }
+
+    /** Simulated sudden drop (Kill Switch Test): with kill switch armed
+     *  this BLOCKS traffic, exactly like a real unexpected drop. */
+    public void simulateDrop() { disconnect(); }
     public void disconnect() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        exec.execute(() -> {
             recordSession();
             try {
                 backend.setState(tunnel, Tunnel.State.DOWN, null);
@@ -376,15 +445,14 @@ public final class VpnController {
         long until = System.currentTimeMillis() + minutes * 60000L;
         prefs.edit().putLong("pause_until", until).apply();
         trustedPause = true;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        exec.execute(() -> {
             recordSession();
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception ignored) { }
             tunnelUp = false; sessionStartMs = 0;
             stopBlackhole();
             AppLog.log(app, "VPN paused for " + minutes + " min (kill switch NOT blocking)");
-            Notify.update(app, "Shahriar VPN — Paused",
-                    "Resumes automatically in " + minutes + " min. Real IP is visible while paused.", false);
+            notifyState();
             notifyListener();
         });
     }
@@ -398,7 +466,7 @@ public final class VpnController {
     /** Trusted Wi-Fi pause: disconnect WITHOUT blackholing (user opted in). */
     public void pauseForTrustedWifi() {
         trustedPause = true;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        exec.execute(() -> {
             recordSession();
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception ignored) { }

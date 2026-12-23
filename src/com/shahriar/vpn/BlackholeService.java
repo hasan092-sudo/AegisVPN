@@ -1,6 +1,7 @@
 package com.shahriar.vpn;
 
 import android.app.Notification;
+import android.app.PendingIntent;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Intent;
@@ -74,10 +75,31 @@ public final class BlackholeService extends VpnService {
         }
         Notification.Builder nb = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, ch) : new Notification.Builder(this);
-        return nb.setContentTitle("Shahriar VPN — Kill Switch ON")
-                .setContentText("VPN is down, so all internet is blocked. Your real IP will not leak.")
+        String text = "Internet is blocked on purpose because the VPN is down, "
+                + "so your real IP never leaks. Tap Reconnect, or Disconnect "
+                + "to restore internet (your real IP will then be visible).";
+        Intent open = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent rec = new Intent(this, Notify.ActionReceiver.class)
+                .setAction(Notify.ACTION_RECONNECT);
+        Intent dis = new Intent(this, Notify.ActionReceiver.class)
+                .setAction(Notify.ACTION_DISCONNECT);
+        return nb.setContentTitle("Shahriar VPN — Internet blocked by Kill Switch")
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
+                .setContentIntent(PendingIntent.getActivity(this, 20, open,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
+                .addAction(new Notification.Action.Builder(null, "Reconnect",
+                        PendingIntent.getBroadcast(this, 21, rec,
+                                PendingIntent.FLAG_UPDATE_CURRENT
+                                        | PendingIntent.FLAG_IMMUTABLE)).build())
+                .addAction(new Notification.Action.Builder(null,
+                        "Disconnect — restore internet",
+                        PendingIntent.getBroadcast(this, 22, dis,
+                                PendingIntent.FLAG_UPDATE_CURRENT
+                                        | PendingIntent.FLAG_IMMUTABLE)).build())
                 .build();
     }
 
