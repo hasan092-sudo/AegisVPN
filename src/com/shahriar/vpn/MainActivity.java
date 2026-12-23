@@ -65,12 +65,13 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.2 — obsidian identity redesign.
+ * Shahriar VPN v1.3 — full premium audit upgrade.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
-    private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4;
+    private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7;
+    public static final String VERSION = "1.3.0";
     private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -103,6 +104,8 @@ public final class MainActivity extends Activity {
     private LinearLayout historyList;
     // Settings refs
     private TextView wifiStatus;
+    private String profileQuery = "";
+    private long lastUnlockMs = 0;
 
     @Override protected void onCreate(Bundle saved) {
         Ui.init(this);
@@ -114,9 +117,13 @@ public final class MainActivity extends Activity {
         ctl.setListener(() -> ui.post(() -> { connecting = false; refresh(); }));
         buildShell();
         handleIntent(getIntent());
+        if (settings.screenshotProtect())
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         refresh();
         startPolling();
         maybeAppLock();
+        if (!prefs.getBoolean("onboarded", false))
+            ui.postDelayed(this::showOnboarding, 1200);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -133,7 +140,13 @@ public final class MainActivity extends Activity {
         if (intent.getBooleanExtra("connect", false)) ui.postDelayed(this::onConnectTap, 400);
     }
 
-    @Override protected void onResume() { super.onResume(); refresh(); }
+    @Override protected void onResume() {
+        super.onResume(); refresh();
+        int tmo = settings.appLockTimeoutMin();
+        if (tmo > 0 && lastUnlockMs > 0
+                && System.currentTimeMillis() - lastUnlockMs > tmo * 60000L) maybeAppLock();
+    }
+    @Override protected void onPause() { lastUnlockMs = System.currentTimeMillis(); super.onPause(); }
     @Override protected void onDestroy() { polling = false; super.onDestroy(); }
 
     private void maybeAppLock() {
@@ -177,7 +190,9 @@ public final class MainActivity extends Activity {
             TextView label = tv(TAB_NAMES[i], 11.5f, Ui.MUTED, false);
             label.setGravity(Gravity.CENTER);
             item.addView(label);
-            item.setOnClickListener(v -> selectTab(idx));
+            item.setContentDescription(TAB_NAMES[i] + " tab");
+            item.setMinimumHeight(dp(56));
+            item.setOnClickListener(v -> { haptic(v); selectTab(idx); });
             navItems.add(item);
             navBar.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
         }
@@ -227,7 +242,9 @@ public final class MainActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(22), dp(30), dp(22), dp(48));
+        int wdp = getResources().getConfiguration().screenWidthDp;
+        int side = wdp > 840 ? dp((wdp - 760) / 2) : wdp > 600 ? dp(64) : dp(22);
+        root.setPadding(side, dp(30), side, dp(48));
         scroll.addView(root);
         outRoot[0] = root;
         return scroll;
@@ -272,7 +289,10 @@ public final class MainActivity extends Activity {
                 ? Ui.gradientPill(this, Ui.ACCENT, Ui.ACCENT2, 16)
                 : Ui.rounded(this, Ui.CARD2, 16));
         b.setClickable(true);
+        b.setContentDescription(s);
+        b.setMinimumHeight(dp(52));
         b.setOnClickListener(v -> {
+            haptic(v);
             v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90)
                     .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f)
                             .setDuration(140).start()).start();
@@ -313,7 +333,9 @@ public final class MainActivity extends Activity {
         if (sub != null) texts.addView(tv(sub, 13, Ui.MUTED, false));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         Ui.ToggleView toggle = new Ui.ToggleView(this, checked);
-        toggle.setListener(cb);
+        toggle.setContentDescription(label + (checked ? " on" : " off"));
+        toggle.setMinimumWidth(dp(56)); toggle.setMinimumHeight(dp(48));
+        toggle.setListener(on -> { haptic(toggle); cb.onToggle(on); });
         row.addView(toggle);
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -374,7 +396,9 @@ public final class MainActivity extends Activity {
         hlp.gravity = Gravity.CENTER_HORIZONTAL;
         hlp.setMargins(0, dp(22), 0, dp(4));
         root.addView(hero, hlp);
+        hero.setContentDescription("Connect or disconnect VPN");
         hero.setOnClickListener(v -> {
+            haptic(v);
             v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(100)
                     .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f)
                             .setDuration(180).start()).start();
@@ -404,6 +428,14 @@ public final class MainActivity extends Activity {
         TextView fastest = pillButton(root, "Fastest server — auto-select", false,
                 v -> fastestServer(true));
         fastest.setTextColor(Ui.ACCENT);
+        long pauseLeft = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
+        if (pauseLeft > 0) {
+            TextView paused = pillButton(root, "VPN paused — " + (pauseLeft / 60000 + 1)
+                    + " min left. Tap to resume now", true, v -> { ctl.resumeNow(); toast("Resuming VPN…"); refresh(); });
+            paused.setTextColor(Ui.ON_ACCENT);
+        } else {
+            pillButton(root, "Pause VPN (5 / 15 / 30 min)", false, v -> pauseDialog());
+        }
 
         // Stats grid
         sectionTitle(root, "LIVE SESSION");
@@ -525,7 +557,7 @@ public final class MainActivity extends Activity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(13), 0, dp(8), 0);
-        texts.addView(tv(p.name, 16.5f, Ui.TEXT, true));
+        texts.addView(tv((p.favourite ? "★ " : "") + p.name, 16.5f, Ui.TEXT, true));
         String ep = Logic.configValue(p.conf, "Endpoint");
         texts.addView(tv((p.country.isEmpty() ? "WireGuard" : p.country)
                 + (ep == null ? "" : "  •  " + ep), 12.5f, Ui.MUTED, false));
@@ -589,6 +621,15 @@ public final class MainActivity extends Activity {
         actions.removeView(fastest);
         actions.addView(fastest, weight(1f, 14));
 
+        EditText search = styledInput("Search servers (name or country)", profileQuery);
+        search.setSingleLine(true);
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c,int a,int b,int d){}
+            public void onTextChanged(CharSequence c,int a,int b,int d){
+                profileQuery = c.toString(); renderProfileList(store.byId(store.activeId())); }
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        root.addView(search);
         profileList = new LinearLayout(this);
         profileList.setOrientation(LinearLayout.VERTICAL);
         root.addView(profileList);
@@ -648,6 +689,7 @@ public final class MainActivity extends Activity {
         leak.addView(tv("Public IP, the DNS resolver that actually answers, "
                 + "and IPv6 block state.", 13.5f, Ui.MUTED, false));
         pillButton(leak, "Run leak check", true, v -> leakCheck());
+        pillButton(leak, "Full privacy report — run + share", false, v -> fullReport());
         leakResult = tv("", 14.5f, Ui.MUTED, false);
         leak.addView(leakResult, rlp);
 
@@ -656,6 +698,8 @@ public final class MainActivity extends Activity {
         speed.addView(tv("Real measurement through your current connection. "
                 + "Downloads about 10 MB.", 13.5f, Ui.MUTED, false));
         pillButton(speed, "Run speed test", true, v -> speedTest());
+        pillButton(speed, "Speed test history", false, v -> speedHistory());
+        pillButton(speed, "Auto-probe best MTU", false, v -> mtuProbe());
         speedResult = tv("", 14.5f, Ui.MUTED, false);
         speed.addView(speedResult, rlp);
 
@@ -682,6 +726,7 @@ public final class MainActivity extends Activity {
         logCard.addView(tv("Connection events only — never your traffic or destinations.",
                 13.5f, Ui.MUTED, false));
         pillButton(logCard, "View connection history", false, v -> showLog());
+        pillButton(logCard, "Share log (no private keys)", false, v -> shareText("Shahriar VPN log", AppLog.read(this)));
         return scroll;
     }
 
@@ -822,6 +867,21 @@ public final class MainActivity extends Activity {
                     toast("Start on boot " + (on ? "ON" : "OFF"));
                 });
 
+        sectionTitle(root, "MORE PROTECTION");
+        LinearLayout more = card(root);
+        switchRow(more, Ui.IconView.WIFI, "Auto-connect on mobile data",
+                "Connect automatically when mobile data becomes active",
+                settings.autoMobile(), on -> { settings.setAutoMobile(on);
+                    toast("Mobile auto-connect " + (on ? "ON" : "OFF")); });
+        divider(more);
+        pillButton(more, "Custom DNS: " + (settings.customDns().isEmpty() ? "off" : settings.customDns()), false, v -> customDnsDialog((TextView) v));
+        pillButton(more, "Data-usage alert: " + (settings.dataAlertMb() > 0 ? settings.dataAlertMb() + " MB" : "off"), false, v ->
+                numberDialog("Alert after total VPN data (MB, 0 = off)", settings.dataAlertMb(), val -> {
+                    settings.setDataAlertMb(val);
+                    ((TextView) v).setText("Data-usage alert: " + (val > 0 ? val + " MB" : "off"));
+                }));
+        pillButton(more, "Pause VPN (5 / 15 / 30 min)", false, v -> pauseDialog());
+
         sectionTitle(root, "APP");
         LinearLayout app = card(root);
         switchRow(app, Ui.IconView.LOCK, "App lock",
@@ -865,7 +925,22 @@ public final class MainActivity extends Activity {
             try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
             catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
         });
-        TextView ver = tv("Shahriar VPN v1.2.0  •  WireGuard  •  No ads, no tracking",
+        divider(app);
+        switchRow(app, Ui.IconView.BOLT, "Haptic feedback", "Small vibration on taps",
+                settings.haptics(), on -> settings.setHaptics(on));
+        divider(app);
+        switchRow(app, Ui.IconView.LOCK, "Screenshot protection",
+                "Block screenshots/recording of this app (applies on restart)",
+                settings.screenshotProtect(), on -> { settings.setScreenshotProtect(on);
+                    toast("Screenshot protection " + (on ? "ON" : "OFF") + " — restart app to apply"); });
+        divider(app);
+        pillButton(app, "App lock timeout: " + lockTimeoutLabel(), false, v -> lockTimeoutDialog((TextView) v));
+        pillButton(app, "Export settings backup (no private keys)", false, v -> exportBackup());
+        pillButton(app, "Import settings backup", false, v -> pickFile("application/json", REQ_BACKUP));
+        pillButton(app, "Check for updates", false, v -> checkUpdate());
+        pillButton(app, "Help & FAQ", false, v -> showHelp());
+        pillButton(app, "About Shahriar VPN", false, v -> showAbout());
+        TextView ver = tv("Shahriar VPN v1.3.0  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
@@ -907,7 +982,9 @@ public final class MainActivity extends Activity {
             hero.setState(health == VpnController.HEALTH_CONNECTED ? Ui.HeroView.ON
                     : blocked || stale ? Ui.HeroView.BLOCKED
                     : connecting ? Ui.HeroView.CONNECTING : Ui.HeroView.OFF);
-            statusTitle.setText(health == VpnController.HEALTH_CONNECTED ? "Connected"
+            long pauseLeft = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
+            statusTitle.setText(pauseLeft > 0 ? "Paused"
+                    : health == VpnController.HEALTH_CONNECTED ? "Connected"
                     : stale ? "Reconnecting…"
                     : blocked ? "Blocked"
                     : connecting ? "Connecting…" : "Disconnected");
@@ -992,9 +1069,14 @@ public final class MainActivity extends Activity {
                     "Import a .conf file, QR image, or paste a config below."));
             return;
         }
-        for (ProfileStore.Profile p : all)
-            profileList.addView(profileChip(p,
-                    active != null && active.id.equals(p.id), true));
+        int shown = 0;
+        for (ProfileStore.Profile p : all) {
+            if (!Logic.matchesSearch(p.name + " " + p.country, profileQuery)) continue;
+            profileList.addView(profileChip(p, active != null && active.id.equals(p.id), true));
+            shown++;
+        }
+        if (shown == 0) profileList.addView(emptyState("No match",
+                "No server matches your search. Clear the search to see all."));
         TextView hint = tv("Ping = reachability of the server endpoint from your "
                 + "current network (lower is better).", 12.5f, Ui.FAINT, false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -1194,7 +1276,8 @@ public final class MainActivity extends Activity {
         }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (req == REQ_FILE) readText(uri, this::importConf);
+        if (req == REQ_BACKUP) readText(uri, this::importBackup);
+        else if (req == REQ_FILE) readText(uri, this::importConf);
         else if (req == REQ_QR) decodeQr(uri);
     }
 
@@ -1307,14 +1390,18 @@ public final class MainActivity extends Activity {
     }
 
     private void profileMenu(ProfileStore.Profile p) {
-        String[] items = {"Select server", "Rename / country", "Exclude apps from VPN",
+        String[] items = {"Select server", p.favourite ? "Remove favourite" : "Mark favourite",
+                "Move up", "Move down", "Rename / country", "Exclude apps from VPN",
                 "Export as QR code", "Copy config (private key!)", "Delete"};
         dialog().setTitle(p.name).setItems(items, (d, which) -> {
             if (which == 0) { store.setActive(p.id); refresh(); }
-            else if (which == 1) renameDialog(p);
-            else if (which == 2) splitTunnelDialog(p);
-            else if (which == 3) exportQr(p);
-            else if (which == 4) copyConfig(p);
+            else if (which == 1) { p.favourite = !p.favourite;
+                try { store.save(p); } catch (Exception e) { toast(e.getMessage()); } refresh(); }
+            else if (which == 2 || which == 3) moveProfile(p, which == 2 ? -1 : 1);
+            else if (which == 4) renameDialog(p);
+            else if (which == 5) splitTunnelDialog(p);
+            else if (which == 6) exportQr(p);
+            else if (which == 7) copyConfig(p);
             else dialog().setTitle("Delete profile?")
                     .setMessage(p.name + " profile will be deleted.")
                     .setPositiveButton("Delete", (dd, w) -> {
@@ -1363,7 +1450,13 @@ public final class MainActivity extends Activity {
                             getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
                         cm.setPrimaryClip(ClipData.newPlainText("WireGuard config", p.conf));
-                        toast("Config copied — clear clipboard after use");
+                        toast("Config copied — clipboard auto-clears in 60 seconds");
+                        ui.postDelayed(() -> { try {
+                            ClipData cur = cm.getPrimaryClip();
+                            if (cur != null && cur.getItemCount() > 0
+                                    && p.conf.equals(String.valueOf(cur.getItemAt(0).coerceToText(this))))
+                                cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                        } catch (Exception ignored) { } }, 60000);
                     }
                 })
                 .setNegativeButton("Cancel", null).show();
@@ -1399,6 +1492,14 @@ public final class MainActivity extends Activity {
                 pkgs.add(pkg);
                 names.add(ri.loadLabel(pm).toString());
             }
+            // sort apps alphabetically for findability
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < names.size(); i++) order.add(i);
+            final List<String> names0 = names;
+            order.sort((a, b) -> names0.get(a).compareToIgnoreCase(names0.get(b)));
+            List<String> sNames = new ArrayList<>(), sPkgs = new ArrayList<>();
+            for (int i : order) { sNames.add(names.get(i)); sPkgs.add(pkgs.get(i)); }
+            names.clear(); names.addAll(sNames); pkgs.clear(); pkgs.addAll(sPkgs);
             List<String> excluded = Logic.excludedApps(p.conf);
             boolean[] checked = new boolean[pkgs.size()];
             for (int i = 0; i < pkgs.size(); i++) checked[i] = excluded.contains(pkgs.get(i));
@@ -1584,6 +1685,14 @@ public final class MainActivity extends Activity {
                                 : String.format(Locale.US, "%.1f Mbps", mbps))
                         + "\nMeasured " + (ctl.isTunnelUp() ? "through the VPN."
                                 : "without VPN (direct connection)."));
+                String rec = new SimpleDateFormat("dd MMM HH:mm", Locale.US).format(new Date())
+                        + "  •  " + (ping < 0 ? "ping failed" : ping + " ms") + "  •  "
+                        + (mbps < 0 ? "download failed" : String.format(Locale.US, "%.1f Mbps", mbps))
+                        + (ctl.isTunnelUp() ? "  •  via VPN" : "  •  direct");
+                String hist = prefs.getString("speed_history", "");
+                prefs.edit().putString("speed_history",
+                        (rec + "\n" + (hist == null ? "" : hist)).substring(0,
+                        Math.min(4000, rec.length() + 1 + (hist == null ? 0 : hist.length())))).apply();
                 AppLog.log(this, "Speed test: ping " + ping + " ms, download "
                         + String.format(Locale.US, "%.1f", mbps) + " Mbps");
             });
@@ -1601,6 +1710,221 @@ public final class MainActivity extends Activity {
                     AppLog.clear(this);
                     toast("Log cleared");
                 }).show();
+    }
+
+
+    // ---------------- v1.3 additions ----------------
+    private void haptic(View v) {
+        if (settings != null && settings.haptics())
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+    }
+    private void moveProfile(ProfileStore.Profile p, int dir) {
+        List<ProfileStore.Profile> all = store.list();
+        for (int i = 0; i < all.size(); i++) { all.get(i).order = i * 10;
+            try { store.save(all.get(i)); } catch (Exception ignored) { } }
+        int idx = -1;
+        for (int i = 0; i < all.size(); i++) if (all.get(i).id.equals(p.id)) idx = i;
+        int swap = idx + dir;
+        if (idx < 0 || swap < 0 || swap >= all.size()) { toast("Already at the " + (dir < 0 ? "top" : "bottom")); refresh(); return; }
+        ProfileStore.Profile a = all.get(idx), b = all.get(swap);
+        int t = a.order; a.order = b.order; b.order = t;
+        try { store.save(a); store.save(b); } catch (Exception e) { toast(e.getMessage()); }
+        refresh();
+    }
+    private void pauseDialog() {
+        dialog().setTitle("Pause VPN")
+            .setMessage("While paused your real IP is visible and Kill Switch does NOT block traffic. VPN resumes automatically.")
+            .setItems(new String[]{"Pause 5 minutes","Pause 15 minutes","Pause 30 minutes"}, (d, w) -> {
+                int mins = w == 0 ? 5 : w == 1 ? 15 : 30;
+                ctl.pauseTimed(mins);
+                toast("VPN paused " + mins + " min — real IP visible while paused");
+                ui.postDelayed(this::refresh, 600);
+            }).setNegativeButton("Cancel", null).show();
+    }
+    private void customDnsDialog(TextView btn) {
+        EditText in = styledInput("e.g. 1.1.1.1, 1.0.0.1 (empty = preset)", settings.customDns());
+        LinearLayout box = dialogBox(); box.addView(in);
+        dialog().setTitle("Custom DNS").setView(box)
+            .setPositiveButton("Save", (d, w) -> {
+                String v = in.getText().toString().trim();
+                if (!v.isEmpty() && !Logic.validDnsList(v)) { toast("Invalid DNS — use IPv4 addresses separated by commas"); return; }
+                settings.setCustomDns(v);
+                btn.setText("Custom DNS: " + (v.isEmpty() ? "off" : v));
+                toast("Custom DNS saved — applies on next connect");
+            }).setNegativeButton("Cancel", null).show();
+    }
+    private String lockTimeoutLabel() {
+        int m = settings.appLockTimeoutMin();
+        return m == 0 ? "every open" : "after " + m + " min away";
+    }
+    private void lockTimeoutDialog(TextView btn) {
+        String[] opts = {"Every open", "After 1 min away", "After 5 min away", "After 15 min away"};
+        int[] vals = {0, 1, 5, 15};
+        dialog().setTitle("App lock timeout").setItems(opts, (d, w) -> {
+            settings.setAppLockTimeoutMin(vals[w]);
+            btn.setText("App lock timeout: " + lockTimeoutLabel());
+            toast("Saved" + (prefs.getBoolean("app_lock", false) ? "" : " — enable App lock above to use it"));
+        }).show();
+    }
+    private void shareText(String title, String text) {
+        Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, text);
+        try { startActivity(Intent.createChooser(i, title)); }
+        catch (Exception e) { toast("Could not share: " + e.getMessage()); }
+    }
+    private void fullReport() {
+        leakResult.setText("Building full privacy report…");
+        Executors.newSingleThreadExecutor().execute(() -> {
+            NetCheck.IpInfo info = NetCheck.publicIp();
+            String dns = NetCheck.dnsResolver();
+            long ping = NetCheck.pingMs();
+            String report = "Shahriar VPN privacy report (v" + VERSION + ")\n"
+                + "VPN: " + (ctl.isTunnelUp() ? "Connected" : ctl.isBlocked() ? "Blocked by Kill Switch" : "Off") + "\n"
+                + "Kill Switch: " + (ctl.isKillSwitchOn() ? "ON" : "OFF")
+                + "  •  Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
+                + "  •  Block without VPN: " + (ctl.isLockdown() ? "ON" : "OFF") + "\n"
+                + "Public IP: " + (info.error != null ? "check failed (" + info.error + ")" : info.ip + " — " + info.country) + "\n"
+                + dns + "\nIPv6 block: " + (settings.blockIpv6() ? "ON" : "OFF")
+                + "\nPing: " + (ping < 0 ? "failed" : ping + " ms")
+                + "\nHandshake: " + (ctl.handshakeAgeSec() < 0 ? "none" : ctl.handshakeAgeSec() + "s ago")
+                + "\nNo private keys in this report.";
+            ui.post(() -> { leakResult.setText(report); shareText("Shahriar VPN privacy report", report); });
+        });
+    }
+    private void speedHistory() {
+        String h = prefs.getString("speed_history", "");
+        dialog().setTitle("Speed test history")
+            .setMessage(h == null || h.isEmpty() ? "No speed tests yet — run one first." : h)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Clear", (d, w) -> { prefs.edit().remove("speed_history").apply(); toast("Cleared"); })
+            .show();
+    }
+    private void mtuProbe() {
+        speedResult.setText("Probing path MTU (real packet-size test)…");
+        Executors.newSingleThreadExecutor().execute(() -> {
+            int[] cand = {1280, 1320, 1380, 1420, 1460, 1500};
+            boolean[] ok = new boolean[cand.length];
+            for (int i = 0; i < cand.length; i++) {
+                try {
+                    byte[] payload = new byte[Math.max(1, cand[i] - 28)];
+                    java.net.DatagramSocket ds = new java.net.DatagramSocket();
+                    ds.setSoTimeout(1200);
+                    InetAddress addr = InetAddress.getByName("1.1.1.1");
+                    ds.send(new java.net.DatagramPacket(payload, payload.length, addr, 53));
+                    byte[] buf = new byte[512];
+                    ds.receive(new java.net.DatagramPacket(buf, buf.length));
+                    ok[i] = true; ds.close();
+                } catch (Exception e) { ok[i] = false; }
+            }
+            int chosen = Logic.chooseMtu(cand, ok);
+            ui.post(() -> dialog().setTitle("MTU probe result")
+                .setMessage("Largest size that answered: " + chosen + ".\nWireGuard adds overhead, so the safe tunnel MTU is usually 1280–1420. Apply " + Math.min(chosen, 1420) + "?\n\nNote: some networks block these probes; if every size failed, keep Auto MTU.")
+                .setPositiveButton("Apply " + Math.min(chosen, 1420), (d, w) -> {
+                    settings.setMtu(Math.min(chosen, 1420));
+                    toast("MTU set — applies on next connect");
+                }).setNegativeButton("Keep current", null).show());
+        });
+    }
+    private String settingsBackupJson() {
+        return "{\"app\":\"ShahriarVPN\",\"version\":\"" + VERSION + "\""
+            + ",\"dns_index\":" + settings.dnsIndex()
+            + ",\"custom_dns\":\"" + settings.customDns() + "\""
+            + ",\"mtu\":" + settings.mtu() + ",\"keepalive\":" + settings.keepalive()
+            + ",\"lan_bypass\":" + settings.lanBypass() + ",\"block_ipv6\":" + settings.blockIpv6()
+            + ",\"auto_mtu\":" + settings.autoMtu() + ",\"auto_failover\":" + settings.autoFailover()
+            + ",\"start_on_boot\":" + settings.startOnBoot() + ",\"auto_wifi\":" + settings.autoWifi()
+            + ",\"auto_mobile\":" + settings.autoMobile() + ",\"haptics\":" + settings.haptics()
+            + ",\"data_alert_mb\":" + settings.dataAlertMb()
+            + ",\"theme\":" + prefs.getInt("theme", 0)
+            + ",\"killswitch\":" + ctl.isKillSwitchOn() + "}";
+    }
+    private void exportBackup() {
+        shareText("Shahriar VPN settings backup (no private keys)", settingsBackupJson());
+        toast("Settings backup ready to share/save — contains no private keys or profiles");
+    }
+    private void importBackup(String json) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(json);
+            if (!"ShahriarVPN".equals(o.optString("app"))) { toast("Not a Shahriar VPN backup"); return; }
+            settings.setDnsIndex(o.optInt("dns_index", 0));
+            String cd = o.optString("custom_dns", "");
+            if (cd.isEmpty() || Logic.validDnsList(cd)) settings.setCustomDns(cd);
+            settings.setMtu(o.optInt("mtu", 0)); settings.setKeepalive(o.optInt("keepalive", 0));
+            settings.setLanBypass(o.optBoolean("lan_bypass")); settings.setBlockIpv6(o.optBoolean("block_ipv6", true));
+            settings.setAutoMtu(o.optBoolean("auto_mtu", true)); settings.setAutoFailover(o.optBoolean("auto_failover", true));
+            settings.setStartOnBoot(o.optBoolean("start_on_boot")); settings.setAutoWifi(o.optBoolean("auto_wifi"));
+            settings.setAutoMobile(o.optBoolean("auto_mobile")); settings.setHaptics(o.optBoolean("haptics", true));
+            settings.setDataAlertMb(o.optInt("data_alert_mb", 0));
+            prefs.edit().putInt("theme", o.optInt("theme", 0)).apply();
+            AppLog.log(this, "Settings backup imported");
+            toast("Settings imported — profiles untouched. Reconnect to apply.");
+            selectTab(3);
+        } catch (Exception e) { toast("Import failed: " + e.getMessage()); }
+    }
+    private void checkUpdate() {
+        toast("Checking GitHub for updates…");
+        Executors.newSingleThreadExecutor().execute(() -> {
+            String msg; String url = null;
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                    "https://api.github.com/repos/hasan092-sudo/ShahriarVPN/releases/latest").openConnection();
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line; while ((line = r.readLine()) != null) sb.append(line);
+                }
+                org.json.JSONObject o = new org.json.JSONObject(sb.toString());
+                String tag = o.optString("tag_name", "");
+                url = o.optString("html_url", null);
+                msg = Logic.compareVersions(tag, VERSION) > 0
+                    ? "Update available: " + tag + " (you have v" + VERSION + ")"
+                    : "You are on the latest version (v" + VERSION + ").";
+            } catch (Exception e) { msg = "Update check failed — check internet/VPN and retry. (" + e.getMessage() + ")"; }
+            String fmsg = msg, furl = url;
+            ui.post(() -> {
+                AlertDialog.Builder b = dialog().setTitle("Updates").setMessage(fmsg)
+                        .setPositiveButton("OK", null);
+                if (furl != null && fmsg.startsWith("Update"))
+                    b.setNeutralButton("Open release", (d, w) -> {
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(furl))); }
+                        catch (Exception e) { toast(e.getMessage()); } });
+                b.show();
+            });
+        });
+    }
+    private void showOnboarding() {
+        dialog().setTitle("Welcome to Shahriar VPN")
+            .setMessage("1. Add a server: Servers tab → import a Proton free .conf (guide inside) or your own WireGuard profile.\n\n"
+                + "2. Tap the ring on Home to connect. Pick countries yourself — nothing random.\n\n"
+                + "3. Kill Switch ON means: if the VPN drops, internet stops so your real IP never shows. Prove it in Tools → Kill Switch Test.\n\n"
+                + "4. Also turn ON Android Settings → VPN → Shahriar VPN → Always-on + Block connections without VPN for maximum protection.\n\n"
+                + "No ads. No tracking. Profiles and keys stay only on this phone.")
+            .setPositiveButton("Get started", (d, w) -> {
+                prefs.edit().putBoolean("onboarded", true).apply();
+                if (store.list().isEmpty()) selectTab(1);
+            })
+            .setNeutralButton("Proton guide", (d, w) -> {
+                prefs.edit().putBoolean("onboarded", true).apply(); protonGuide(); })
+            .show();
+    }
+    private void showHelp() {
+        dialog().setTitle("Help & FAQ")
+            .setMessage("VPN will not connect?\n• Disconnect any other VPN (Android allows one at a time).\n• Allow the Android VPN permission.\n• Try Fastest server, or another country.\n\n"
+                + "No internet after disconnect?\nThat is Kill Switch protecting you. Reconnect, or turn Kill Switch OFF on Home. Emergency: Settings → VPN → Shahriar VPN → Block connections without VPN OFF.\n\n"
+                + "Net breaks in other apps?\nEnable battery exemption + autostart guide in Settings → Background reliability.\n\n"
+                + "Is data unlimited?\nWith Proton free profiles, yes — no daily cap, one connection at a time. Speed depends on the free server load and your line.\n\n"
+                + "What is NOT included?\nSecure Core, streaming servers, port forwarding and dedicated IP need paid servers — this app never fakes them.")
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Proton guide", (d, w) -> protonGuide()).show();
+    }
+    private void showAbout() {
+        dialog().setTitle("About Shahriar VPN")
+            .setMessage("Version " + VERSION + "\nEngineered by Shahriar Hasan\n\n"
+                + "Real WireGuard tunnel, fail-closed Kill Switch with built-in proof test, fastest-server auto-select, failover, split tunneling, leak/speed tests.\n\n"
+                + "No ads. No tracking. No account. Profiles and private keys never leave this phone.")
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Check updates", (d, w) -> checkUpdate()).show();
     }
 
     private interface NumCb { void onValue(int v); }

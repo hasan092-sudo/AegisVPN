@@ -107,6 +107,21 @@ public final class TestMain {
         check(Logic.healthScore(-1, 40, 1000) == 0, "health no handshake zero");
         check(Logic.backoffSeconds(0) == 5 && Logic.backoffSeconds(3) == 40
                 && Logic.backoffSeconds(9) == 60, "backoff capped");
+        check(Logic.validDnsList("1.1.1.1, 1.0.0.1"), "custom dns valid");
+        check(!Logic.validDnsList("999.1.1.1"), "custom dns invalid octet");
+        check(!Logic.validDnsList("dns.example"), "custom dns hostname rejected");
+        check(Logic.compareVersions("v1.3.0","1.2.0")>0, "version newer");
+        check(Logic.compareVersions("v1.3.0","1.3.0")==0, "version equal");
+        check(Logic.compareVersions("v1.2.9","1.3.0")<0, "version older");
+        check(Logic.pauseRemainingMs(10000,4000)==6000, "pause remaining");
+        check(Logic.pauseRemainingMs(1000,4000)==0, "pause expired");
+        check(Logic.dataAlertDue(600L*1024*1024,500,-1,10), "data alert due");
+        check(!Logic.dataAlertDue(600L*1024*1024,500,10,10), "data alert once/day");
+        check(!Logic.dataAlertDue(10,0,-1,10), "data alert off");
+        check(Logic.chooseMtu(new int[]{1280,1420,1500},new boolean[]{true,true,false})==1420,"mtu choose");
+        check(Logic.chooseMtu(new int[]{1500},new boolean[]{false})==1280,"mtu fallback");
+        check(Logic.matchesSearch("USA VPN United States","usa"),"search match");
+        check(!Logic.matchesSearch("USA VPN","japan"),"search no match");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

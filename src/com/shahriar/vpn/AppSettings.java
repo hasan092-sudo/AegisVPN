@@ -25,9 +25,23 @@ public final class AppSettings {
     public int dnsIndex() { return prefs.getInt("dns_index", 0); }
     public void setDnsIndex(int i) { prefs.edit().putInt("dns_index", i).apply(); }
     public String dnsValue() {
+        String custom = prefs.getString("custom_dns", "");
+        if (custom != null && !custom.isEmpty()) return custom;
         int i = dnsIndex();
         return (i >= 0 && i < DNS_VALUES.length) ? DNS_VALUES[i] : "";
     }
+    public String customDns(){return prefs.getString("custom_dns","");}
+    public void setCustomDns(String v){prefs.edit().putString("custom_dns",v==null?"":v.trim()).apply();}
+    public boolean haptics(){return prefs.getBoolean("haptics",true);}
+    public void setHaptics(boolean b){prefs.edit().putBoolean("haptics",b).apply();}
+    public boolean screenshotProtect(){return prefs.getBoolean("screenshot_protect",false);}
+    public void setScreenshotProtect(boolean b){prefs.edit().putBoolean("screenshot_protect",b).apply();}
+    public boolean autoMobile(){return prefs.getBoolean("auto_mobile",false);}
+    public void setAutoMobile(boolean b){prefs.edit().putBoolean("auto_mobile",b).apply();}
+    public int dataAlertMb(){return prefs.getInt("data_alert_mb",0);}
+    public void setDataAlertMb(int v){prefs.edit().putInt("data_alert_mb",Math.max(0,v)).apply();}
+    public int appLockTimeoutMin(){return prefs.getInt("app_lock_timeout",0);}
+    public void setAppLockTimeoutMin(int v){prefs.edit().putInt("app_lock_timeout",v).apply();}
 
     public int mtu() { return prefs.getInt("mtu", 0); }
     public void setMtu(int v) { prefs.edit().putInt("mtu", v).apply(); }

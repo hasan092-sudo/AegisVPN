@@ -19,6 +19,7 @@ public final class ProfileStore {
         public String name;      // display name
         public String country;   // display label
         public String conf;      // full wg-quick config text
+        public boolean favourite; public int order;
     }
 
     private final File dir;
@@ -47,9 +48,13 @@ public final class ProfileStore {
                 if (mf.exists()) try (FileInputStream in = new FileInputStream(mf)) { meta.load(in); }
                 p.name = meta.getProperty("name", p.id);
                 p.country = meta.getProperty("country", "");
+                p.favourite = Boolean.parseBoolean(meta.getProperty("favourite","false"));
+                try{p.order=Integer.parseInt(meta.getProperty("order","0"));}catch(Exception e){p.order=0;}
                 out.add(p);
             } catch (Exception ignored) { }
         }
+        out.sort((a,b)-> a.favourite!=b.favourite ? (a.favourite?-1:1)
+                : a.order!=b.order ? Integer.compare(a.order,b.order) : a.id.compareTo(b.id));
         return out;
     }
 
@@ -68,6 +73,8 @@ public final class ProfileStore {
         Properties meta = new Properties();
         meta.setProperty("name", p.name == null ? p.id : p.name);
         meta.setProperty("country", p.country == null ? "" : p.country);
+        meta.setProperty("favourite", String.valueOf(p.favourite));
+        meta.setProperty("order", String.valueOf(p.order));
         try (FileOutputStream out = new FileOutputStream(new File(dir, p.id + ".meta"))) {
             meta.store(out, "Shahriar VPN profile");
         }

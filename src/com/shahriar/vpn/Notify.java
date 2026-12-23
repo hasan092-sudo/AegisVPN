@@ -13,6 +13,7 @@ import android.os.Build;
 /** Persistent status notification with real connect/disconnect actions. */
 public final class Notify {
     public static final String ACTION_TOGGLE = "com.shahriar.vpn.NOTIFY_TOGGLE";
+    public static final String ACTION_PAUSE = "com.shahriar.vpn.NOTIFY_PAUSE";
     private static final String CHANNEL = "vpn_status";
     private static final int ID = 42;
 
@@ -41,13 +42,19 @@ public final class Notify {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(ctx, CHANNEL)
                 : new Notification.Builder(ctx);
+        Intent pause = new Intent(ctx, ActionReceiver.class).setAction(ACTION_PAUSE);
+        PendingIntent pausePi = PendingIntent.getBroadcast(ctx, 12, pause,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         b.setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setOngoing(up)
                 .setContentIntent(openPi)
                 .addAction(new Notification.Action.Builder(null,
-                        up ? "Disconnect" : "Connect", togglePi).build());
+                        up ? "Disconnect" : "Connect", togglePi).build())
+                .addAction(new Notification.Action.Builder(null,
+                        VpnController.get(ctx).pauseUntilMs() > System.currentTimeMillis()
+                                ? "Resume now" : "Pause 15 min", pausePi).build());
         try { nm.notify(ID, b.build()); } catch (Exception ignored) { }
     }
 
@@ -59,8 +66,14 @@ public final class Notify {
 
     public static final class ActionReceiver extends BroadcastReceiver {
         @Override public void onReceive(Context ctx, Intent intent) {
-            if (intent == null || !ACTION_TOGGLE.equals(intent.getAction())) return;
+            if (intent == null) return;
             VpnController ctl = VpnController.get(ctx);
+            if (ACTION_PAUSE.equals(intent.getAction())) {
+                if (ctl.pauseUntilMs() > System.currentTimeMillis()) ctl.resumeNow();
+                else ctl.pauseTimed(15);
+                return;
+            }
+            if (!ACTION_TOGGLE.equals(intent.getAction())) return;
             if (ctl.isTunnelUp()) {
                 ctl.disconnect();
             } else {

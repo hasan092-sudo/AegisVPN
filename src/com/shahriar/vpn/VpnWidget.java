@@ -43,8 +43,10 @@ public final class VpnWidget extends AppWidgetProvider {
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_vpn);
         VpnController ctl = VpnController.get(ctx);
         boolean up = ctl.isTunnelUp();
+        boolean paused = ctl.pauseUntilMs() > System.currentTimeMillis();
         rv.setTextViewText(R.id.widget_status,
-                up ? "Shahriar VPN — Connected"
+                paused ? "Shahriar VPN — Paused"
+                   : up ? "Shahriar VPN — Connected"
                    : ctl.isBlocked() ? "Shahriar VPN — Blocked" : "Shahriar VPN — Off");
         rv.setTextViewText(R.id.widget_button, up ? "Disconnect" : "Connect");
         Intent toggle = new Intent(ctx, VpnWidget.class).setAction(ACTION_TOGGLE);

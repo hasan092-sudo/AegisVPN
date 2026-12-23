@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.2.0
+# Shahriar VPN (Android) v1.3.0
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -45,3 +45,13 @@ never share). Unit tests: 40, incl. real WireGuard config parser checks.
 Phone-only paths untested until Shahriar confirms: real tunnel to a
 Proton/Oracle server, kill-switch leak test on device, Wi-Fi auto-connect,
 app lock, notification actions, tile/widget/shortcuts on his launcher.
+
+v1.3.0 full audit additions: onboarding, Help/FAQ, About, profile
+search/favourites/reorder, pause timer (5/15/30 min, auto-resume,
+kill-switch warning), auto-connect on mobile data, custom DNS with
+validation, data-usage alerts, speed-test history, MTU auto-probe,
+full privacy report + share, settings backup export/import (no
+private keys), GitHub update checker, share log, app-lock timeout,
+haptics, screenshot protection, clipboard auto-clear after config
+copy, accessibility (content descriptions, 48dp+ targets), landscape/
+tablet content width, notification Pause/Resume action.

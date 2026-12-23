@@ -121,6 +121,30 @@ public final class VpnController {
             while (true) {
                 try {
                     Thread.sleep(15000);
+                    long pauseUntil = prefs.getLong("pause_until", 0);
+                    if (pauseUntil > 0 && System.currentTimeMillis() >= pauseUntil) {
+                        prefs.edit().remove("pause_until").apply();
+                        trustedPause = false;
+                        AppLog.log(app, "Pause timer ended — reconnecting");
+                        if (prefs.getBoolean("desired_connected", false)) reconnectActive();
+                    }
+                    if (pauseUntil > System.currentTimeMillis()) continue;
+                    // Data-usage alert (once per day)
+                    try {
+                        AppSettings as = new AppSettings(app);
+                        long today = System.currentTimeMillis() / 86400000L;
+                        long used = new Usage(app).totalBytes();
+                        Statistics st = statistics();
+                        if (st != null) used += st.totalRx() + st.totalTx();
+                        if (Logic.dataAlertDue(used, as.dataAlertMb(),
+                                prefs.getLong("data_alert_day", -1), today)) {
+                            prefs.edit().putLong("data_alert_day", today).apply();
+                            Notify.update(app, "Shahriar VPN — Data alert",
+                                    "VPN data passed " + as.dataAlertMb() + " MB (total "
+                                    + Logic.formatBytes(used) + ").", isTunnelUp());
+                            AppLog.log(app, "Data alert: " + Logic.formatBytes(used));
+                        }
+                    } catch (Exception ignored) { }
                     if (!prefs.getBoolean("desired_connected", false) || trustedPause
                             || switching) continue;
                     if (System.currentTimeMillis() < nextAttemptMs) continue;
@@ -226,6 +250,17 @@ public final class VpnController {
             if (cm != null) cm.registerDefaultNetworkCallback(
                     new android.net.ConnectivityManager.NetworkCallback() {
                         @Override public void onAvailable(android.net.Network network) {
+                            networkChangedMs = System.currentTimeMillis();
+                            // Auto-connect on mobile data if user enabled it
+                            if (new AppSettings(app).autoMobile()
+                                    && "Mobile data".equals(networkType())
+                                    && !prefs.getBoolean("desired_connected", false)
+                                    && !isTunnelUp()
+                                    && android.net.VpnService.prepare(app) == null) {
+                                ProfileStore.Profile mp = new ProfileStore(app)
+                                        .byId(prefs.getString("active", null));
+                                if (mp != null) { AppLog.log(app,"Auto-connect on mobile data"); connect(mp); }
+                            }
                             // Network came back / changed: if user wanted VPN and
                             // tunnel is down (and not trusted-paused), reconnect.
                             if (prefs.getBoolean("desired_connected", false)
@@ -330,6 +365,30 @@ public final class VpnController {
             notifyState();
             notifyListener();
         });
+    }
+
+    /** Timed pause: tunnel down WITHOUT blackhole (user warned), auto-resume. */
+    public void pauseTimed(int minutes) {
+        long until = System.currentTimeMillis() + minutes * 60000L;
+        prefs.edit().putLong("pause_until", until).apply();
+        trustedPause = true;
+        Executors.newSingleThreadExecutor().execute(() -> {
+            recordSession();
+            try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
+            catch (Exception ignored) { }
+            tunnelUp = false; sessionStartMs = 0;
+            stopBlackhole();
+            AppLog.log(app, "VPN paused for " + minutes + " min (kill switch NOT blocking)");
+            Notify.update(app, "Shahriar VPN — Paused",
+                    "Resumes automatically in " + minutes + " min. Real IP is visible while paused.", false);
+            notifyListener();
+        });
+    }
+    public long pauseUntilMs() { return prefs.getLong("pause_until", 0); }
+    public void resumeNow() {
+        prefs.edit().remove("pause_until").apply();
+        trustedPause = false;
+        reconnectActive();
     }
 
     /** Trusted Wi-Fi pause: disconnect WITHOUT blackholing (user opted in). */

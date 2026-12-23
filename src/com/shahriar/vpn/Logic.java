@@ -195,6 +195,33 @@ public final class Logic {
         return Math.min(60, 5 << a);
     }
 
+    public static boolean validDnsList(String s){
+        if(s==null||s.trim().isEmpty()) return false;
+        for(String part:s.split(",")){String v=part.trim();String[] o=v.split("\\.");
+            if(o.length!=4) return false;
+            for(String x:o){try{int n=Integer.parseInt(x);if(n<0||n>255||x.isEmpty())return false;}
+            catch(Exception e){return false;}}}
+        return true;
+    }
+    public static int compareVersions(String a,String b){
+        String[] x=a.replace("v","").split("\\."),y=b.replace("v","").split("\\.");
+        for(int i=0;i<Math.max(x.length,y.length);i++){
+            int xv=i<x.length?parseIntSafe(x[i]):0, yv=i<y.length?parseIntSafe(y[i]):0;
+            if(xv!=yv) return xv<yv?-1:1;}
+        return 0;
+    }
+    private static int parseIntSafe(String s){try{return Integer.parseInt(s.replaceAll("[^0-9]",""));}catch(Exception e){return 0;}}
+    public static long pauseRemainingMs(long until,long now){return Math.max(0,until-now);}
+    public static boolean dataAlertDue(long usedBytes,int limitMb,long lastAlertDay,long today){
+        return limitMb>0 && usedBytes>=limitMb*1024L*1024L && lastAlertDay!=today;
+    }
+    public static int chooseMtu(int[] candidates,boolean[] ok){
+        int best=1280; for(int i=0;i<candidates.length;i++) if(ok[i]&&candidates[i]>best) best=candidates[i];
+        return best;
+    }
+    public static boolean matchesSearch(String hay,String q){
+        return q==null||q.trim().isEmpty()||(hay!=null&&hay.toLowerCase(Locale.ROOT).contains(q.trim().toLowerCase(Locale.ROOT)));
+    }
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
         if (ssid == null || trusted == null) return false;
         String s = ssid.replace("\"", "").trim();
