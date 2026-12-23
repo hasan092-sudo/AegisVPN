@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.3.0
+# Shahriar VPN (Android) v1.4.0
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -36,11 +36,11 @@ no analytics, no traffic logging.
 
 Mock screenshots (labelled mocks, not phone screenshots):
 mock-home.png, mock-profiles.png, mock-tools.png, mock-settings.png,
-mock-logo.png.
+mock-logo.png, mock-multi-import.png, mock-multi-select.png.
 
 Build: `bash build.sh` (JDK 17 + Android SDK in ~/workspace/toolchain,
 build-tools 35.0.0). Signing keystore in ~/.shahriar-vpn-keys/ (keep safe,
-never share). Unit tests: 40, incl. real WireGuard config parser checks.
+never share). Unit tests: 82, incl. real WireGuard config parser checks.
 
 Phone-only paths untested until Shahriar confirms: real tunnel to a
 Proton/Oracle server, kill-switch leak test on device, Wi-Fi auto-connect,
@@ -55,3 +55,17 @@ private keys), GitHub update checker, share log, app-lock timeout,
 haptics, screenshot protection, clipboard auto-clear after config
 copy, accessibility (content descriptions, 48dp+ targets), landscape/
 tablet content width, notification Pause/Resume action.
+
+v1.4.0 multiple choice + auto-detect additions: multi-file .conf import
+(pick many at once, tick-box preview with per-file detected server,
+duplicate/invalid marked, imported/skipped/failed summary), multi-select
+profiles (Select mode / long-press menu) with batch ping/favourite/
+auto-pool/delete, fastest + failover auto pool tick choice (default all),
+auto server detection on every import path (file/paste/QR/clipboard) from
+endpoint hostname, filename and config comments — Proton patterns
+us/sg/jp/ca/nl/ch/ro/pl/no/mx etc. map to country + code badge + suggested
+name like "USA - US-FREE#1"; bare-IP/unknown stays honestly "Unknown
+server" with a country picker, and a real IP check after connecting
+auto-labels it. Duplicate detection (same endpoint + public key) with
+replace/keep-both choice. Older profiles with empty country are
+auto-labelled on launch when detection is certain.

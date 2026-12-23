@@ -122,6 +122,56 @@ public final class TestMain {
         check(Logic.chooseMtu(new int[]{1500},new boolean[]{false})==1280,"mtu fallback");
         check(Logic.matchesSearch("USA VPN United States","usa"),"search match");
         check(!Logic.matchesSearch("USA VPN","japan"),"search no match");
+
+        // v1.4 auto-detect server from config
+        java.util.function.Function<String,String> confEp = ep -> CONF.replace(
+                "sg-free-01.protonvpn.net:51820", ep);
+        Logic.Detected dUs = Logic.detectServer(confEp.apply("us-free-1.protonvpn.net:51820"), "us-free-1.conf");
+        check("USA".equals(dUs.country) && "US".equals(dUs.code), "detect US country+code");
+        check("US-FREE#1".equals(dUs.serverLabel), "detect US-FREE#1 label");
+        check("USA · US-FREE#1".equals(dUs.suggestedName), "detect suggested name USA");
+        check("Proton VPN".equals(dUs.provider), "detect provider Proton");
+        String[][] proton = {
+            {"sg-free-01.protonvpn.net:51820","Singapore","SG"},
+            {"jp-free-02.protonvpn.net:51820","Japan","JP"},
+            {"ca-free-03.protonvpn.net:51820","Canada","CA"},
+            {"nl-free-04.protonvpn.net:51820","Netherlands","NL"},
+            {"ch-free-05.protonvpn.net:51820","Switzerland","CH"},
+            {"ro-free-06.protonvpn.net:51820","Romania","RO"},
+            {"pl-free-07.protonvpn.net:51820","Poland","PL"},
+            {"no-free-08.protonvpn.net:51820","Norway","NO"},
+            {"mx-free-09.protonvpn.net:51820","Mexico","MX"}};
+        for (String[] e : proton) {
+            Logic.Detected d = Logic.detectServer(confEp.apply(e[0]), null);
+            check(e[1].equals(d.country) && e[2].equals(d.code), "detect proton " + e[2]);
+        }
+        Logic.Detected dFile = Logic.detectServer(confEp.apply("203.0.113.9:51820"),
+                "Shahriar-Singapore.conf");
+        check("Singapore".equals(dFile.country), "detect from filename");
+        Logic.Detected dComment = Logic.detectServer(
+                "# Proton VPN Japan Tokyo\n" + confEp.apply("203.0.113.9:51820"), null);
+        check("Japan".equals(dComment.country), "detect from comment");
+        Logic.Detected dCity = Logic.detectServer(confEp.apply("tokyo1.example.net:51820"), null);
+        check("Japan".equals(dCity.country), "detect from city hostname");
+        Logic.Detected dIp = Logic.detectServer(confEp.apply("203.0.113.7:51820"), "my.conf");
+        check(!dIp.known() && dIp.country.isEmpty(), "unknown IP not guessed");
+        check(dIp.suggestedName.contains("203.0.113.7"), "unknown name shows endpoint");
+        Logic.Detected dHost = Logic.detectServer(confEp.apply("vpn.example.org:51820"), null);
+        check(!dHost.known(), "unknown hostname not guessed");
+        check(Logic.isIpAddress("203.0.113.7") && !Logic.isIpAddress("us-free-1.protonvpn.net"),
+                "isIpAddress");
+        check("us-free-1.protonvpn.net".equals(
+                Logic.endpointHost("us-free-1.protonvpn.net:51820")), "endpoint host");
+        check(Logic.isDuplicate(CONF, CONF), "duplicate same config");
+        check(!Logic.isDuplicate(CONF, confEp.apply("jp-free-02.protonvpn.net:51820")),
+                "different endpoint not duplicate");
+        check(!Logic.isDuplicate(CONF, CONF.replace(
+                "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")),
+                "different key not duplicate");
+        check("SG".equals(Logic.codeForCountry("Singapore")), "code for country");
+        check(Logic.countryNames().length >= 40, "country picker list");
+        check("USA".equals(Logic.guessCountry("us-free-1.protonvpn.net:51820")), "guess USA");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

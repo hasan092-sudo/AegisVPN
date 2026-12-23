@@ -194,8 +194,12 @@ public final class VpnController {
         if (all.isEmpty()) return;
         ProfileStore.Profile next = null;
         long bestPing = Long.MAX_VALUE;
-        for (ProfileStore.Profile cand : all) {
-            if (cand.id.equals(currentProfileId) && all.size() > 1) continue;
+        // Failover pool: only profiles the user ticked (default all).
+        java.util.List<ProfileStore.Profile> pool = new java.util.ArrayList<>();
+        for (ProfileStore.Profile cand : all) if (cand.inPool) pool.add(cand);
+        if (pool.isEmpty()) { reconnectActive(); return; }
+        for (ProfileStore.Profile cand : pool) {
+            if (cand.id.equals(currentProfileId) && pool.size() > 1) continue;
             long ping = prefs.getLong("ping_" + cand.id, 9999);
             if (ping < bestPing) { bestPing = ping; next = cand; }
         }

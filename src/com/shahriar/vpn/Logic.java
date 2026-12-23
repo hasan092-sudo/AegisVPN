@@ -112,15 +112,8 @@ public final class Logic {
 
     public static String guessCountry(String nameOrEndpoint) {
         if (nameOrEndpoint == null) return "";
-        String s = nameOrEndpoint.toLowerCase(Locale.ROOT);
-        if (s.contains("singapore") || s.contains("sg-") || s.contains(".sg")) return "Singapore";
-        if (s.contains("japan") || s.contains("jp-") || s.contains("tokyo")) return "Japan";
-        if (s.contains("hong") || s.contains("hk-")) return "Hong Kong";
-        if (s.contains("australia") || s.contains("au-") || s.contains("sydney")) return "Australia";
-        if (s.contains("canada") || s.contains("ca-")) return "Canada";
-        if (s.contains("netherlands") || s.contains("nl-")) return "Netherlands";
-        if (s.contains("united states") || s.contains("usa") || s.contains("us-")) return "USA";
-        return "";
+        Detected d = detectServer("Endpoint = " + nameOrEndpoint + "\n", nameOrEndpoint);
+        return d.country;
     }
 
     /** Replace/insert a key in a named section of a wg-quick config. */
@@ -222,6 +215,198 @@ public final class Logic {
     public static boolean matchesSearch(String hay,String q){
         return q==null||q.trim().isEmpty()||(hay!=null&&hay.toLowerCase(Locale.ROOT).contains(q.trim().toLowerCase(Locale.ROOT)));
     }
+
+    // ---------- v1.4: auto-detect server from config ----------
+    public static final class Detected {
+        public String country = "";      // e.g. USA, Singapore; "" = unknown
+        public String code = "";         // e.g. US, SG
+        public String serverLabel = "";  // e.g. US-FREE#1
+        public String provider = "";     // e.g. Proton VPN
+        public String endpoint = "";
+        public String host = "";
+        public String dns = "";
+        public String suggestedName = "My VPN";
+        public boolean known() { return !country.isEmpty(); }
+    }
+
+    // code, country, aliases/city tokens (lowercase, comma separated)
+    private static final String[][] COUNTRY_TABLE = {
+        {"US","USA","united states,usa,america,new york,los angeles,chicago,dallas,miami,ashburn,seattle,denver,atlanta"},
+        {"SG","Singapore","singapore"},
+        {"JP","Japan","japan,tokyo,osaka"},
+        {"CA","Canada","canada,toronto,vancouver,montreal"},
+        {"NL","Netherlands","netherlands,holland,amsterdam"},
+        {"CH","Switzerland","switzerland,zurich,geneva"},
+        {"RO","Romania","romania,bucharest"},
+        {"PL","Poland","poland,warsaw"},
+        {"NO","Norway","norway,oslo"},
+        {"MX","Mexico","mexico,mexico city"},
+        {"DE","Germany","germany,frankfurt,berlin,munich"},
+        {"FR","France","france,paris,marseille"},
+        {"GB","United Kingdom","united kingdom,britain,england,london,manchester"},
+        {"AU","Australia","australia,sydney,melbourne,perth"},
+        {"HK","Hong Kong","hong kong"},
+        {"IN","India","india,mumbai,delhi,chennai,bangalore"},
+        {"KR","South Korea","south korea,korea,seoul"},
+        {"ES","Spain","spain,madrid,barcelona"},
+        {"IT","Italy","italy,milan,rome"},
+        {"SE","Sweden","sweden,stockholm"},
+        {"FI","Finland","finland,helsinki"},
+        {"IS","Iceland","iceland,reykjavik"},
+        {"IE","Ireland","ireland,dublin"},
+        {"BD","Bangladesh","bangladesh,dhaka"},
+        {"AE","UAE","uae,emirates,dubai"},
+        {"TR","Turkey","turkey,turkiye,istanbul"},
+        {"BR","Brazil","brazil,sao paulo"},
+        {"ZA","South Africa","south africa,johannesburg"},
+        {"NZ","New Zealand","new zealand,auckland"},
+        {"AT","Austria","austria,vienna"},
+        {"BE","Belgium","belgium,brussels"},
+        {"CZ","Czechia","czechia,czech,prague"},
+        {"DK","Denmark","denmark,copenhagen"},
+        {"PT","Portugal","portugal,lisbon"},
+        {"GR","Greece","greece,athens"},
+        {"HU","Hungary","hungary,budapest"},
+        {"ID","Indonesia","indonesia,jakarta"},
+        {"MY","Malaysia","malaysia,kuala lumpur"},
+        {"TH","Thailand","thailand,bangkok"},
+        {"VN","Vietnam","vietnam,hanoi"},
+        {"PH","Philippines","philippines,manila"},
+        {"TW","Taiwan","taiwan,taipei"},
+        {"AR","Argentina","argentina,buenos aires"},
+        {"CL","Chile","chile,santiago"},
+        {"CO","Colombia","colombia,bogota"},
+        {"EG","Egypt","egypt,cairo"},
+        {"NG","Nigeria","nigeria,lagos"},
+        {"PK","Pakistan","pakistan,karachi,lahore"},
+        {"LK","Sri Lanka","sri lanka,colombo"},
+        {"NP","Nepal","nepal,kathmandu"},
+    };
+
+    public static String[] countryNames() {
+        String[] out = new String[COUNTRY_TABLE.length];
+        for (int i = 0; i < COUNTRY_TABLE.length; i++)
+            out[i] = COUNTRY_TABLE[i][1] + " (" + COUNTRY_TABLE[i][0] + ")";
+        return out;
+    }
+    public static String countryNameAt(int i) { return COUNTRY_TABLE[i][1]; }
+    public static String codeForCountry(String country) {
+        if (country == null) return "";
+        for (String[] e : COUNTRY_TABLE)
+            if (e[1].equalsIgnoreCase(country.trim())) return e[0];
+        return "";
+    }
+
+    public static String endpointHost(String endpoint) {
+        if (endpoint == null) return "";
+        String h = endpoint.trim();
+        if (h.startsWith("[")) { int e = h.indexOf(']'); return e > 0 ? h.substring(1, e) : h; }
+        int colon = h.lastIndexOf(':');
+        if (colon > 0 && h.indexOf(':') == colon) h = h.substring(0, colon);
+        return h.trim();
+    }
+
+    public static boolean isIpAddress(String host) {
+        if (host == null || host.isEmpty()) return false;
+        if (host.contains(":")) return true; // IPv6 literal
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            for (char c : part.toCharArray()) if (!Character.isDigit(c)) return false;
+        }
+        return true;
+    }
+
+    /** Duplicate identity: same endpoint + same peer public key. */
+    public static String duplicateKey(String conf) {
+        String ep = configValue(conf, "Endpoint");
+        String pk = configValue(conf, "PublicKey");
+        if (ep == null || pk == null) return "";
+        return endpointHost(ep).toLowerCase(Locale.ROOT) + "|" + pk.trim();
+    }
+    public static boolean isDuplicate(String confA, String confB) {
+        String a = duplicateKey(confA), b = duplicateKey(confB);
+        return !a.isEmpty() && a.equals(b);
+    }
+
+    /**
+     * Detect which server a config belongs to, from endpoint hostname,
+     * filename and config comments. Never guesses: bare IP / unknown
+     * hostname returns known()==false ("Unknown server").
+     */
+    public static Detected detectServer(String conf, String filename) {
+        Detected d = new Detected();
+        d.endpoint = configValue(conf, "Endpoint");
+        if (d.endpoint == null) d.endpoint = "";
+        d.host = endpointHost(d.endpoint);
+        String dns = configValue(conf, "DNS");
+        d.dns = dns == null ? "" : dns;
+        String host = d.host.toLowerCase(Locale.ROOT);
+        String file = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+        String comments = "";
+        if (conf != null) for (String raw : conf.split("\\R")) {
+            String t = raw.trim();
+            if (t.startsWith("#")) comments += " " + t.substring(1).toLowerCase(Locale.ROOT);
+        }
+        if (host.contains("protonvpn") || host.contains("proton.me")
+                || file.contains("proton") || comments.contains("proton"))
+            d.provider = "Proton VPN";
+        else if (host.contains("mullvad")) d.provider = "Mullvad";
+        else if (host.contains("windscribe")) d.provider = "Windscribe";
+        else if (host.contains("ivpn")) d.provider = "IVPN";
+        else if (host.contains("azirevpn")) d.provider = "AzireVPN";
+
+        // 1) Proton-style code token at start of a hostname label or filename:
+        //    us-free-1, sg-free-01, jp-..., also us_free_1 / US-FREE#1 in filename
+        String label = host.contains(".") ? host.substring(0, host.indexOf('.')) : host;
+        String[] sources = {label, file, comments};
+        for (String src : sources) {
+            if (d.known()) break;
+            String norm = src.replace('_', '-').replace('#', '-').replace(' ', '-');
+            for (String[] e : COUNTRY_TABLE) {
+                String code = e[0].toLowerCase(Locale.ROOT);
+                if (norm.equals(code) || norm.startsWith(code + "-")
+                        || norm.contains("-" + code + "-") || norm.contains("-" + code + ".")
+                        || norm.endsWith("-" + code)) {
+                    // require a server-ish shape for 2-letter codes in filenames/comments
+                    if (src == label || norm.contains(code + "-free") || norm.contains(code + "-")
+                            || norm.contains("-" + code + "-")) {
+                        d.code = e[0]; d.country = e[1]; break;
+                    }
+                }
+            }
+        }
+        // 2) Country / city names in host, filename or comments
+        if (!d.known()) {
+            String hay = host + " " + file + " " + comments;
+            outer:
+            for (String[] e : COUNTRY_TABLE) {
+                for (String alias : e[2].split(",")) {
+                    if (hay.contains(alias)) { d.code = e[0]; d.country = e[1]; break outer; }
+                }
+            }
+        }
+        // Server label, e.g. US-FREE#1 from us-free-1 / us-free-01
+        String labelSrc = !label.isEmpty() && !isIpAddress(d.host) ? label : file;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)\\b([a-z]{2})[-_ ]?(free)?[-_ #]?(\\d{1,3})\\b")
+                .matcher(labelSrc.replace(".conf", ""));
+        if (m.find() && (d.code.isEmpty() || m.group(1).equalsIgnoreCase(d.code))) {
+            String num = m.group(3).replaceFirst("^0+(?!$)", "");
+            d.serverLabel = m.group(1).toUpperCase(Locale.ROOT)
+                    + (m.group(2) != null ? "-FREE#" : "-") + num;
+        } else if (!label.isEmpty() && !isIpAddress(d.host)) {
+            d.serverLabel = label.toUpperCase(Locale.ROOT);
+        }
+        if (d.known()) {
+            d.suggestedName = d.country + (d.serverLabel.isEmpty() ? " VPN" : " · " + d.serverLabel);
+        } else {
+            d.suggestedName = d.host.isEmpty() ? "My VPN" : "Server · " + d.host;
+        }
+        return d;
+    }
+
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
         if (ssid == null || trusted == null) return false;
         String s = ssid.replace("\"", "").trim();

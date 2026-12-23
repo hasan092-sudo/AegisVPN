@@ -65,13 +65,13 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.3 — full premium audit upgrade.
+ * Shahriar VPN v1.4 — multiple choice everywhere + auto server detection.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
-    private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7;
-    public static final String VERSION = "1.3.0";
+    private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8;
+    public static final String VERSION = "1.4.0";
     private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -105,6 +105,9 @@ public final class MainActivity extends Activity {
     // Settings refs
     private TextView wifiStatus;
     private String profileQuery = "";
+    private boolean selectMode = false;
+    private final Set<String> selectedIds = new HashSet<>();
+    private LinearLayout batchBar;
     private long lastUnlockMs = 0;
 
     @Override protected void onCreate(Bundle saved) {
@@ -114,6 +117,16 @@ public final class MainActivity extends Activity {
         ctl = VpnController.get(this);
         settings = new AppSettings(this);
         prefs = getSharedPreferences("shahriar_vpn", MODE_PRIVATE);
+        // Auto-label older profiles whose country was never set (detected, not guessed)
+        for (ProfileStore.Profile prof : store.list()) {
+            if (prof.country.isEmpty()) {
+                Logic.Detected det = Logic.detectServer(prof.conf, prof.name);
+                if (det.known()) {
+                    prof.country = det.country;
+                    try { store.save(prof); } catch (Exception ignored) { }
+                }
+            }
+        }
         ctl.setListener(() -> ui.post(() -> { connecting = false; refresh(); }));
         buildShell();
         handleIntent(getIntent());
@@ -557,10 +570,12 @@ public final class MainActivity extends Activity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(13), 0, dp(8), 0);
-        texts.addView(tv((p.favourite ? "★ " : "") + p.name, 16.5f, Ui.TEXT, true));
+        texts.addView(tv((selectMode ? (selectedIds.contains(p.id) ? "☑ " : "☐ ") : "")
+                + (p.favourite ? "★ " : "") + p.name, 16.5f, Ui.TEXT, true));
         String ep = Logic.configValue(p.conf, "Endpoint");
-        texts.addView(tv((p.country.isEmpty() ? "WireGuard" : p.country)
-                + (ep == null ? "" : "  •  " + ep), 12.5f, Ui.MUTED, false));
+        texts.addView(tv((p.country.isEmpty() ? "Unknown server" : p.country)
+                + (ep == null ? "" : "  •  " + ep)
+                + (p.inPool ? "" : "  •  not in auto pool"), 12.5f, Ui.MUTED, false));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         if (withPing) {
             TextView ping = tv("— ms", 13, Ui.MUTED, true);
@@ -577,8 +592,20 @@ public final class MainActivity extends Activity {
         lp.setMargins(0, dp(5), 0, dp(5));
         row.setLayoutParams(lp);
         row.setClickable(true);
-        row.setOnClickListener(v -> { store.setActive(p.id); refresh(); });
-        row.setOnLongClickListener(v -> { profileMenu(p); return true; });
+        row.setContentDescription(p.name + " server");
+        row.setOnClickListener(v -> {
+            if (selectMode) {
+                if (!selectedIds.remove(p.id)) selectedIds.add(p.id);
+                refresh();
+            } else { store.setActive(p.id); refresh(); }
+        });
+        row.setOnLongClickListener(v -> {
+            if (selectMode) {
+                if (!selectedIds.remove(p.id)) selectedIds.add(p.id);
+                refresh();
+            } else profileMenu(p);
+            return true;
+        });
         return row;
     }
 
@@ -610,7 +637,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = pageScroll(holder);
         LinearLayout root = holder[0];
         root.addView(tv("Servers", 26, Ui.TEXT, true));
-        root.addView(tv("Pick a country. Long-press a server for options.",
+        root.addView(tv("Pick a country. Long-press for options, or tap Select to choose many at once.",
                 14, Ui.MUTED, false));
 
         LinearLayout actions = rowOf(root);
@@ -620,6 +647,16 @@ public final class MainActivity extends Activity {
         TextView fastest = pillButton(actions, "Fastest", true, v -> fastestServer(false));
         actions.removeView(fastest);
         actions.addView(fastest, weight(1f, 14));
+        TextView sel = pillButton(actions, selectMode ? "Done" : "Select", false, v -> {
+            selectMode = !selectMode;
+            if (!selectMode) selectedIds.clear();
+            selectTab(1);
+        });
+        actions.removeView(sel);
+        actions.addView(sel, weight(1f, 14));
+        batchBar = new LinearLayout(this);
+        batchBar.setOrientation(LinearLayout.VERTICAL);
+        root.addView(batchBar);
 
         EditText search = styledInput("Search servers (name or country)", profileQuery);
         search.setSingleLine(true);
@@ -636,11 +673,12 @@ public final class MainActivity extends Activity {
 
         sectionTitle(root, "ADD A SERVER");
         LinearLayout importCard = card(root);
-        importCard.addView(tv("Import WireGuard profile", 17, Ui.TEXT, true));
-        importCard.addView(tv("From Proton free or your own server. The file contains "
-                + "your private key — never share it.", 13, Ui.MUTED, false));
+        importCard.addView(tv("Import WireGuard profiles", 17, Ui.TEXT, true));
+        importCard.addView(tv("Pick one or many .conf files together — the app detects "
+                + "each server and country automatically. Files contain your private "
+                + "key — never share them.", 13, Ui.MUTED, false));
         LinearLayout r1 = rowOf(importCard);
-        TextView f = pillButton(r1, ".conf file", true, v -> pickFile("text/*", REQ_FILE));
+        TextView f = pillButton(r1, ".conf files", true, v -> pickFiles());
         r1.removeView(f); r1.addView(f, weight(1f, 12));
         TextView q = pillButton(r1, "QR image", false, v -> pickFile("image/*", REQ_QR));
         r1.removeView(q); r1.addView(q, weight(1f, 12));
@@ -940,7 +978,7 @@ public final class MainActivity extends Activity {
         pillButton(app, "Check for updates", false, v -> checkUpdate());
         pillButton(app, "Help & FAQ", false, v -> showHelp());
         pillButton(app, "About Shahriar VPN", false, v -> showAbout());
-        TextView ver = tv("Shahriar VPN v1.3.0  •  WireGuard  •  No ads, no tracking",
+        TextView ver = tv("Shahriar VPN v1.4.0  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1061,6 +1099,7 @@ public final class MainActivity extends Activity {
     }
 
     private void renderProfileList(ProfileStore.Profile active) {
+        renderBatchBar();
         profileList.removeAllViews();
         pingViews.clear();
         List<ProfileStore.Profile> all = store.list();
@@ -1210,8 +1249,9 @@ public final class MainActivity extends Activity {
         return best;
     }
 
-    private void pingAll() {
-        List<ProfileStore.Profile> all = store.list();
+    private void pingAll() { pingList(store.list()); }
+
+    private void pingList(List<ProfileStore.Profile> all) {
         if (all.isEmpty()) { toast("No servers to ping"); return; }
         toast("Pinging " + all.size() + " servers…");
         Executors.newSingleThreadExecutor().execute(() -> {
@@ -1231,9 +1271,11 @@ public final class MainActivity extends Activity {
     }
 
     private void fastestServer(boolean fromHome) {
-        List<ProfileStore.Profile> all = store.list();
+        List<ProfileStore.Profile> all = new ArrayList<>();
+        for (ProfileStore.Profile p : store.list()) if (p.inPool) all.add(p);
         if (all.isEmpty()) {
-            toast("Import a server profile first");
+            toast(store.list().isEmpty() ? "Import a server profile first"
+                    : "No server is in the auto pool — tick some in Servers → Select");
             selectTab(1);
             return;
         }
@@ -1274,11 +1316,69 @@ public final class MainActivity extends Activity {
             if (result != RESULT_OK) finish();
             return;
         }
-        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (result != RESULT_OK || data == null) return;
+        if (req == REQ_FILES) {
+            List<Uri> uris = new ArrayList<>();
+            if (data.getClipData() != null)
+                for (int i = 0; i < data.getClipData().getItemCount(); i++)
+                    uris.add(data.getClipData().getItemAt(i).getUri());
+            else if (data.getData() != null) uris.add(data.getData());
+            if (!uris.isEmpty()) readMultiple(uris);
+            return;
+        }
+        if (data.getData() == null) return;
         Uri uri = data.getData();
         if (req == REQ_BACKUP) readText(uri, this::importBackup);
-        else if (req == REQ_FILE) readText(uri, this::importConf);
+        else if (req == REQ_FILE) readText(uri, t -> importConf(t, displayName(uri)));
         else if (req == REQ_QR) decodeQr(uri);
+    }
+
+    /** Multiple choice: pick several .conf files in one go. */
+    private void pickFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES,
+                new String[]{"text/plain", "application/octet-stream", "*/*"});
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try { startActivityForResult(i, REQ_FILES); }
+        catch (Exception e) { toast("Could not open file picker: " + e.getMessage()); }
+    }
+
+    private String displayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        String seg = uri.getLastPathSegment();
+        return seg == null ? "" : seg;
+    }
+
+    private String readUriText(Uri uri) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             BufferedReader r = new BufferedReader(
+                     new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            return sb.toString();
+        }
+    }
+
+    private void readMultiple(List<Uri> uris) {
+        toast("Reading " + uris.size() + " file(s)…");
+        Executors.newSingleThreadExecutor().execute(() -> {
+            List<String[]> items = new ArrayList<>(); // filename, conf or null, error
+            for (Uri uri : uris) {
+                String name = displayName(uri);
+                try { items.add(new String[]{name, readUriText(uri), null}); }
+                catch (Exception e) {
+                    items.add(new String[]{name, null, "could not read file"});
+                }
+            }
+            ui.post(() -> multiImportPreview(items));
+        });
     }
 
     private void pickFile(String type, int req) {
@@ -1354,7 +1454,16 @@ public final class MainActivity extends Activity {
         return box;
     }
 
-    private void importConf(String conf) {
+    private void importConf(String conf) { importConf(conf, null); }
+
+    private ProfileStore.Profile findDuplicate(String conf) {
+        for (ProfileStore.Profile p : store.list())
+            if (Logic.isDuplicate(conf, p.conf)) return p;
+        return null;
+    }
+
+    /** Import preview: auto-detected server/country shown before saving. */
+    private void importConf(String conf, String filename) {
         if (!Logic.looksLikeWireGuardConfig(conf)) {
             toast("This does not look like a WireGuard config — it needs [Interface] and [Peer]");
             return;
@@ -1365,43 +1474,275 @@ public final class MainActivity extends Activity {
             toast("Config error: " + e.getMessage());
             return;
         }
-        String endpoint = Logic.configValue(conf, "Endpoint");
-        String guessed = Logic.guessCountry(endpoint);
-        EditText nameIn = styledInput("Profile name",
-                guessed.isEmpty() ? "My VPN" : guessed + " VPN");
-        EditText countryIn = styledInput("Country (e.g. Singapore)", guessed);
+        Logic.Detected det = Logic.detectServer(conf, filename);
+        ProfileStore.Profile dup = findDuplicate(conf);
+        final String[] chosenCountry = {det.country};
+        EditText nameIn = styledInput("Profile name", det.suggestedName);
+        TextView countryBtn = tv("", 15, Ui.ACCENT, true);
+        countryBtn.setPadding(0, dp(8), 0, dp(8));
+        Runnable labelCountry = () -> countryBtn.setText(chosenCountry[0].isEmpty()
+                ? "Country: Unknown — tap to choose"
+                : "Country: " + chosenCountry[0]
+                        + (Logic.codeForCountry(chosenCountry[0]).isEmpty() ? ""
+                           : " (" + Logic.codeForCountry(chosenCountry[0]) + ")")
+                        + " — tap to change");
+        labelCountry.run();
+        countryBtn.setOnClickListener(v -> pickCountry(c -> {
+            chosenCountry[0] = c; labelCountry.run();
+        }));
         LinearLayout box = dialogBox();
+        box.addView(tv(det.known()
+                ? "Detected server: " + det.country
+                        + (det.serverLabel.isEmpty() ? "" : " · " + det.serverLabel)
+                        + (det.provider.isEmpty() ? "" : " (" + det.provider + ")")
+                : "Unknown server — country could not be detected. "
+                        + "Pick it below, or connect once and the app will confirm it from the IP.",
+                15, Ui.TEXT, true));
+        box.addView(tv("Endpoint: " + det.endpoint
+                + (det.dns.isEmpty() ? "" : "\nDNS: " + det.dns), 13, Ui.MUTED, false));
+        if (dup != null)
+            box.addView(tv("Already saved as \"" + dup.name
+                    + "\" (same server + key). Replace it, keep both, or cancel.",
+                    13.5f, Ui.AMBER, true));
         box.addView(tv("Profile name", 13, Ui.MUTED, true));
         box.addView(nameIn);
-        box.addView(tv("Country", 13, Ui.MUTED, true));
-        box.addView(countryIn);
-        dialog().setTitle("Save profile").setView(box)
-                .setPositiveButton("Save", (d, w) -> {
+        box.addView(countryBtn);
+        AlertDialog.Builder b = dialog().setTitle("Import server").setView(box)
+                .setPositiveButton(dup == null ? "Save" : "Keep both", (d, w) -> {
                     try {
                         ProfileStore.Profile p = store.add(
                                 nameIn.getText().toString().trim(),
-                                countryIn.getText().toString().trim(), conf);
+                                chosenCountry[0], conf);
                         store.setActive(p.id);
+                        AppLog.log(this, "Imported " + p.name
+                                + (det.known() ? " (detected " + det.country + ")" : " (unknown server)"));
                         toast("Profile added — tap the ring to connect");
                         selectTab(0);
                     } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
                 })
+                .setNegativeButton("Cancel", null);
+        if (dup != null) b.setNeutralButton("Replace existing", (d, w) -> {
+            try {
+                dup.name = nameIn.getText().toString().trim();
+                dup.country = chosenCountry[0];
+                dup.conf = conf;
+                store.save(dup);
+                store.setActive(dup.id);
+                toast("Replaced \"" + dup.name + "\"");
+                selectTab(0);
+            } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
+        });
+        b.show();
+    }
+
+    private interface CountryCb { void onCountry(String c); }
+
+    /** Multiple-choice country picker (single choice list). */
+    private void pickCountry(CountryCb cb) {
+        dialog().setTitle("Choose country")
+                .setItems(Logic.countryNames(),
+                        (d, which) -> cb.onCountry(Logic.countryNameAt(which)))
                 .setNegativeButton("Cancel", null).show();
     }
 
+    /**
+     * Multiple files at once: preview list with tick boxes (multiple choice),
+     * each auto-detected; duplicates/invalid marked honestly.
+     * items: [filename, confOrNull, errorOrNull]
+     */
+    private void multiImportPreview(List<String[]> items) {
+        if (items.size() == 1 && items.get(0)[1] != null) {
+            importConf(items.get(0)[1], items.get(0)[0]);
+            return;
+        }
+        List<String> labels = new ArrayList<>();
+        List<Logic.Detected> dets = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        boolean[] checked = new boolean[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            String name = items.get(i)[0], conf = items.get(i)[1], err = items.get(i)[2];
+            Logic.Detected det = conf == null ? new Logic.Detected()
+                    : Logic.detectServer(conf, name);
+            dets.add(det);
+            String problem = err;
+            if (problem == null && !Logic.looksLikeWireGuardConfig(conf))
+                problem = "not a WireGuard config";
+            if (problem == null) {
+                try {
+                    Config.parse(new ByteArrayInputStream(
+                            conf.getBytes(StandardCharsets.UTF_8)));
+                } catch (Exception e) { problem = "config error"; }
+            }
+            ProfileStore.Profile dup = problem == null ? findDuplicate(conf) : null;
+            errors.add(problem);
+            checked[i] = problem == null && dup == null;
+            labels.add((det.known() ? det.country
+                            + (det.serverLabel.isEmpty() ? "" : " · " + det.serverLabel)
+                            : "Unknown server")
+                    + "\n" + name
+                    + (det.endpoint.isEmpty() ? "" : "  •  " + det.endpoint)
+                    + (problem != null ? "\n✗ " + problem
+                       : dup != null ? "\nAlready saved as \"" + dup.name + "\" — tick to keep both"
+                       : ""));
+        }
+        dialog().setTitle("Import " + items.size() + " files — tick servers to add")
+                .setMultiChoiceItems(labels.toArray(new String[0]), checked,
+                        (d, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton("Import ticked", (d, w) -> {
+                    int imported = 0, skipped = 0, failed = 0;
+                    StringBuilder summary = new StringBuilder();
+                    ProfileStore.Profile last = null;
+                    for (int i = 0; i < items.size(); i++) {
+                        String name = items.get(i)[0], conf = items.get(i)[1];
+                        if (!checked[i]) {
+                            skipped++;
+                            summary.append("• ").append(name).append(" — skipped")
+                                    .append(errors.get(i) != null
+                                            ? " (" + errors.get(i) + ")" : "").append("\n");
+                            continue;
+                        }
+                        if (errors.get(i) != null) {
+                            failed++;
+                            summary.append("✗ ").append(name).append(" — ")
+                                    .append(errors.get(i)).append("\n");
+                            continue;
+                        }
+                        try {
+                            Logic.Detected det = dets.get(i);
+                            last = store.add(det.suggestedName, det.country, conf);
+                            imported++;
+                            summary.append("✓ ").append(det.suggestedName)
+                                    .append(" (").append(name).append(")\n");
+                        } catch (Exception e) {
+                            failed++;
+                            summary.append("✗ ").append(name)
+                                    .append(" — save failed\n");
+                        }
+                    }
+                    if (last != null && store.byId(store.activeId()) == null)
+                        store.setActive(last.id);
+                    AppLog.log(this, "Multi-import: " + imported + " imported, "
+                            + skipped + " skipped, " + failed + " failed");
+                    dialog().setTitle("Import done: " + imported + " added, "
+                                    + skipped + " skipped, " + failed + " failed")
+                            .setMessage(summary.toString().trim())
+                            .setPositiveButton("OK", (dd, ww) -> selectTab(1))
+                            .show();
+                    refresh();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    // ---------------- multi-select batch actions ----------------
+    private List<ProfileStore.Profile> selectedProfiles() {
+        List<ProfileStore.Profile> out = new ArrayList<>();
+        for (ProfileStore.Profile p : store.list())
+            if (selectedIds.contains(p.id)) out.add(p);
+        return out;
+    }
+
+    private void renderBatchBar() {
+        if (batchBar == null) return;
+        batchBar.removeAllViews();
+        if (!selectMode) return;
+        List<ProfileStore.Profile> sel = selectedProfiles();
+        LinearLayout card = card(batchBar);
+        card.addView(tv(sel.size() + " selected — tap servers to tick/untick",
+                15, Ui.TEXT, true));
+        LinearLayout r1 = rowOf(card);
+        TextView ping = pillButton(r1, "Ping selected", false, v -> {
+            if (sel.isEmpty()) { toast("Tick at least one server first"); return; }
+            pingList(sel);
+        });
+        r1.removeView(ping); r1.addView(ping, weight(1f, 10));
+        TextView fav = pillButton(r1, "Favourite", false, v -> {
+            if (sel.isEmpty()) { toast("Tick at least one server first"); return; }
+            for (ProfileStore.Profile p : sel) {
+                p.favourite = true;
+                try { store.save(p); } catch (Exception ignored) { }
+            }
+            toast(sel.size() + " marked favourite");
+            refresh();
+        });
+        r1.removeView(fav); r1.addView(fav, weight(1f, 10));
+        LinearLayout r2 = rowOf(card);
+        TextView pool = pillButton(r2, "Auto pool on/off", false, v -> {
+            if (sel.isEmpty()) { toast("Tick at least one server first"); return; }
+            boolean turnOn = false;
+            for (ProfileStore.Profile p : sel) if (!p.inPool) turnOn = true;
+            for (ProfileStore.Profile p : sel) {
+                p.inPool = turnOn;
+                try { store.save(p); } catch (Exception ignored) { }
+            }
+            toast(sel.size() + (turnOn
+                    ? " added to fastest/failover pool"
+                    : " removed from fastest/failover pool"));
+            refresh();
+        });
+        r2.removeView(pool); r2.addView(pool, weight(1f, 10));
+        TextView del = pillButton(r2, "Delete selected", false, v -> {
+            if (sel.isEmpty()) { toast("Tick at least one server first"); return; }
+            dialog().setTitle("Delete " + sel.size() + " servers?")
+                    .setMessage("Ticked profiles will be deleted from this phone.")
+                    .setPositiveButton("Delete", (d, w) -> {
+                        for (ProfileStore.Profile p : sel) {
+                            if (ctl.isTunnelUp() && p.id.equals(ctl.currentProfileId()))
+                                ctl.disconnect();
+                            store.delete(p);
+                        }
+                        selectedIds.clear();
+                        toast(sel.size() + " deleted");
+                        refresh();
+                    })
+                    .setNegativeButton("Cancel", null).show();
+        });
+        del.setTextColor(Ui.DANGER);
+        r2.removeView(del); r2.addView(del, weight(1f, 10));
+        TextView all = pillButton(card, "Select all / none", false, v -> {
+            if (selectedIds.size() == store.list().size()) selectedIds.clear();
+            else for (ProfileStore.Profile p : store.list()) selectedIds.add(p.id);
+            refresh();
+        });
+        all.setTextColor(Ui.ACCENT);
+    }
+
+    /** After a real IP check while connected, label an unknown-country profile. */
+    private void maybeAutoLabelCountry(String measuredCountry) {
+        if (!ctl.isTunnelUp() || measuredCountry == null || measuredCountry.isEmpty())
+            return;
+        ProfileStore.Profile p = store.byId(ctl.currentProfileId());
+        if (p == null || !p.country.isEmpty()) return;
+        p.country = measuredCountry;
+        if (p.name.startsWith("Server ·") || p.name.equals("My VPN"))
+            p.name = measuredCountry + " VPN";
+        try {
+            store.save(p);
+            AppLog.log(this, "Country confirmed from IP check: " + measuredCountry);
+            toast("Server country confirmed: " + measuredCountry);
+            refresh();
+        } catch (Exception ignored) { }
+    }
+
+
     private void profileMenu(ProfileStore.Profile p) {
-        String[] items = {"Select server", p.favourite ? "Remove favourite" : "Mark favourite",
+        String[] items = {"Select server", "Select multiple…",
+                p.favourite ? "Remove favourite" : "Mark favourite",
+                p.inPool ? "Remove from auto pool" : "Add to auto pool",
                 "Move up", "Move down", "Rename / country", "Exclude apps from VPN",
                 "Export as QR code", "Copy config (private key!)", "Delete"};
         dialog().setTitle(p.name).setItems(items, (d, which) -> {
             if (which == 0) { store.setActive(p.id); refresh(); }
-            else if (which == 1) { p.favourite = !p.favourite;
+            else if (which == 1) { selectMode = true; selectedIds.add(p.id); selectTab(1); }
+            else if (which == 2) { p.favourite = !p.favourite;
                 try { store.save(p); } catch (Exception e) { toast(e.getMessage()); } refresh(); }
-            else if (which == 2 || which == 3) moveProfile(p, which == 2 ? -1 : 1);
-            else if (which == 4) renameDialog(p);
-            else if (which == 5) splitTunnelDialog(p);
-            else if (which == 6) exportQr(p);
-            else if (which == 7) copyConfig(p);
+            else if (which == 3) { p.inPool = !p.inPool;
+                try { store.save(p); } catch (Exception e) { toast(e.getMessage()); }
+                toast(p.name + (p.inPool ? " in auto pool" : " out of auto pool")); refresh(); }
+            else if (which == 4 || which == 5) moveProfile(p, which == 4 ? -1 : 1);
+            else if (which == 6) renameDialog(p);
+            else if (which == 7) splitTunnelDialog(p);
+            else if (which == 8) exportQr(p);
+            else if (which == 9) copyConfig(p);
             else dialog().setTitle("Delete profile?")
                     .setMessage(p.name + " profile will be deleted.")
                     .setPositiveButton("Delete", (dd, w) -> {
@@ -1470,6 +1811,10 @@ public final class MainActivity extends Activity {
         box.addView(nameIn);
         box.addView(tv("Country", 13, Ui.MUTED, true));
         box.addView(countryIn);
+        TextView pick = tv("Choose country from list", 14, Ui.ACCENT, true);
+        pick.setPadding(0, dp(8), 0, dp(8));
+        pick.setOnClickListener(v -> pickCountry(countryIn::setText));
+        box.addView(pick);
         dialog().setTitle("Rename / country").setView(box)
                 .setPositiveButton("Save", (d, w) -> {
                     p.name = nameIn.getText().toString().trim();
@@ -1553,6 +1898,7 @@ public final class MainActivity extends Activity {
                     ipSub.setText(info.country
                             + (info.city.isEmpty() ? "" : " (" + info.city + ")")
                             + (info.org.isEmpty() ? "" : "  •  " + info.org));
+                    maybeAutoLabelCountry(info.country);
                 }
             });
         });
@@ -1579,6 +1925,7 @@ public final class MainActivity extends Activity {
                             + "\nThis is the VPN server's IP, not yours. Now Step 2.");
                     AppLog.log(this, "Kill switch test step 1: IP " + info.ip
                             + " (" + info.country + ")");
+                    maybeAutoLabelCountry(info.country);
                 }
             });
         });

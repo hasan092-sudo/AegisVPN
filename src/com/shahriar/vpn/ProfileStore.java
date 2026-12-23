@@ -20,6 +20,7 @@ public final class ProfileStore {
         public String country;   // display label
         public String conf;      // full wg-quick config text
         public boolean favourite; public int order;
+        public boolean inPool = true; // in fastest/failover auto pool
     }
 
     private final File dir;
@@ -50,6 +51,7 @@ public final class ProfileStore {
                 p.country = meta.getProperty("country", "");
                 p.favourite = Boolean.parseBoolean(meta.getProperty("favourite","false"));
                 try{p.order=Integer.parseInt(meta.getProperty("order","0"));}catch(Exception e){p.order=0;}
+                p.inPool = Boolean.parseBoolean(meta.getProperty("pool","true"));
                 out.add(p);
             } catch (Exception ignored) { }
         }
@@ -75,6 +77,7 @@ public final class ProfileStore {
         meta.setProperty("country", p.country == null ? "" : p.country);
         meta.setProperty("favourite", String.valueOf(p.favourite));
         meta.setProperty("order", String.valueOf(p.order));
+        meta.setProperty("pool", String.valueOf(p.inPool));
         try (FileOutputStream out = new FileOutputStream(new File(dir, p.id + ".meta"))) {
             meta.store(out, "Shahriar VPN profile");
         }
