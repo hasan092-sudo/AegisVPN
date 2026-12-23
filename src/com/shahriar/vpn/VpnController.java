@@ -28,6 +28,28 @@ public final class VpnController {
     private volatile String lastError = null;
     private volatile long sessionStartMs = 0;
     private volatile boolean trustedPause = false;
+    private volatile String currentProfileName = "";
+    private volatile long lastRx = 0, lastTx = 0;
+
+    private void recordSession() {
+        if (sessionStartMs > 0) {
+            try {
+                Statistics st = statistics();
+                if (st != null) { lastRx = st.totalRx(); lastTx = st.totalTx(); }
+            } catch (Exception ignored) { }
+            new Usage(app).record(sessionStartMs, System.currentTimeMillis(),
+                    lastRx, lastTx, currentProfileName);
+        }
+    }
+    private void notifyState() {
+        boolean up = tunnelUp;
+        Notify.update(app,
+                up ? "Shahriar VPN — Connected" : isBlocked()
+                        ? "Shahriar VPN — Blocked by Kill Switch" : "Shahriar VPN — Off",
+                up ? currentProfileName + "  •  tap to open"
+                        : isBlocked() ? "Internet blocked so your real IP never leaks"
+                        : "Tap Connect to protect your connection", up);
+    }
 
     private final Tunnel tunnel = new Tunnel() {
         @Override public String getName() {
@@ -111,6 +133,7 @@ public final class VpnController {
             try {
                 lastError = null;
                 currentProfileId = p.id;
+                currentProfileName = p.name;
                 stopBlackhole();
                 Thread.sleep(350); // let the blackhole TUN release first
                 String effective = new AppSettings(app).applyTo(p.conf);
@@ -131,6 +154,7 @@ public final class VpnController {
                 if (Logic.killAction(isKillSwitchOn(), false, false)
                         == Logic.KillAction.BLOCK_TRAFFIC) startBlackhole();
             }
+            notifyState();
             notifyListener();
         });
     }
@@ -138,6 +162,7 @@ public final class VpnController {
     /** User pressed disconnect. With kill switch armed this BLOCKS traffic. */
     public void disconnect() {
         Executors.newSingleThreadExecutor().execute(() -> {
+            recordSession();
             try {
                 backend.setState(tunnel, Tunnel.State.DOWN, null);
             } catch (Exception ignored) { }
@@ -148,6 +173,7 @@ public final class VpnController {
             prefs.edit().putBoolean("desired_connected", false).apply();
             if (Logic.killAction(isKillSwitchOn(), false, false)
                     == Logic.KillAction.BLOCK_TRAFFIC) startBlackhole();
+            notifyState();
             notifyListener();
         });
     }
@@ -156,11 +182,13 @@ public final class VpnController {
     public void pauseForTrustedWifi() {
         trustedPause = true;
         Executors.newSingleThreadExecutor().execute(() -> {
+            recordSession();
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception ignored) { }
             tunnelUp = false;
             sessionStartMs = 0;
             AppLog.log(app, "Paused on trusted Wi-Fi");
+            notifyState();
             notifyListener();
         });
     }
@@ -168,6 +196,8 @@ public final class VpnController {
     public long sessionStartMs() { return sessionStartMs; }
 
     private void onTunnelDropped() {
+        recordSession();
+        sessionStartMs = 0;
         AppLog.log(app, "Tunnel dropped unexpectedly"
                 + (isKillSwitchOn() ? " — kill switch blocking traffic" : ""));
         // Unexpected drop: fail closed immediately if kill switch is armed.

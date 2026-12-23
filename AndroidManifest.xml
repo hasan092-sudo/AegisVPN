@@ -34,6 +34,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Official WireGuard GoBackend VPN service (from tunnel library) -->
@@ -60,10 +63,13 @@
                 android:value="VPN kill switch: blocks all traffic when the tunnel is down so the real IP never leaks" />
         </service>
 
-        <activity
-            android:name=".ToolsActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <receiver
+            android:name=".Notify$ActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.shahriar.vpn.NOTIFY_TOGGLE" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".WifiMonitorService"
