@@ -638,4 +638,76 @@ public final class Logic {
         for (String t : trusted) if (t != null && t.trim().equals(s)) return true;
         return false;
     }
+
+    // ---- Config guide checklist (v1.6.1) ----
+    public static final int GUIDE_STEP_COUNT = 13;
+    /** Toggle one checklist step in the persisted done-mask. Out-of-range
+     *  steps leave the mask untouched; bits above the count are cleared. */
+    public static int guideToggle(int mask, int step) {
+        int clean = mask & ((1 << GUIDE_STEP_COUNT) - 1);
+        if (step < 0 || step >= GUIDE_STEP_COUNT) return clean;
+        return clean ^ (1 << step);
+    }
+    public static boolean guideDone(int mask, int step) {
+        return step >= 0 && step < GUIDE_STEP_COUNT && (mask & (1 << step)) != 0;
+    }
+    public static int guideDoneCount(int mask) {
+        return Integer.bitCount(mask & ((1 << GUIDE_STEP_COUNT) - 1));
+    }
+    /** m:ss clock for the in-app video player; negatives clamp to 0:00. */
+    public static String formatClock(long ms) {
+        long total = Math.max(0L, ms) / 1000L;
+        long m = total / 60L, sec = total % 60L;
+        return m + ":" + (sec < 10 ? "0" : "") + sec;
+    }
+
+    // ---- Professional completeness (v1.7.0) ----
+    /** Ping quality label; -1/unknown is honest, never faked as fast. */
+    public static String pingLabel(long ms) {
+        if (ms < 0) return "unknown";
+        if (ms < 60) return "excellent";
+        if (ms < 120) return "good";
+        if (ms < 220) return "fair";
+        return "slow";
+    }
+    /** 0..1 ping bar fill (lower ping = fuller). Unknown = 0. */
+    public static float pingBar(long ms) {
+        if (ms < 0) return 0f;
+        return Math.max(0.06f, Math.min(1f, 1f - ms / 400f));
+    }
+    /** Mask endpoint host for details/diagnostics: keep first label + port. */
+    public static String maskEndpoint(String ep) {
+        if (ep == null || ep.trim().isEmpty()) return "—";
+        String e = ep.trim();
+        int colon = e.lastIndexOf(':');
+        String host = colon > 0 ? e.substring(0, colon) : e;
+        String port = colon > 0 ? e.substring(colon) : "";
+        if (host.startsWith("[")) return "[IPv6]" + port;
+        String[] parts = host.split("\\.");
+        if (parts.length >= 3) return parts[0] + ".•••." + parts[parts.length - 1] + port;
+        if (parts.length == 2) return parts[0] + ".•••" + port;
+        return host.length() <= 3 ? host + port : host.substring(0, 3) + "•••" + port;
+    }
+    /** Recent-servers list: newest first, de-duplicated, capped. */
+    public static java.util.List<String> recentUpdated(
+            java.util.List<String> old, String id, int cap) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (id != null && !id.isEmpty()) out.add(id);
+        if (old != null) for (String x : old)
+            if (x != null && !x.isEmpty() && !out.contains(x)) out.add(x);
+        while (out.size() > Math.max(1, cap)) out.remove(out.size() - 1);
+        return out;
+    }
+    public static final String CHANGELOG =
+            "v1.7.0 — Professional rebuild: connection details, server "
+            + "sort/filter + recent servers + ping bars, trusted-network "
+            + "management, account/device section, diagnostics report, "
+            + "changelog, onboarding carousel, QR camera scan, refined "
+            + "typography/background, Config Guide videos + checklist in menu.\n\n"
+            + "v1.6.0 — Premium UI/background/animation/backend pass, "
+            + "per-device ID, guided config setup.\n\n"
+            + "v1.5.1 — Adversarial bug audit fixes (kill-switch truth, "
+            + "guardian recovery, LAN bypass, import validation).\n\n"
+            + "v1.5.0 — Swipe-away guardian service, speed fixes.\n\n"
+            + "v1.4.1 — Disconnect-restore everywhere, all-day mode.";
 }

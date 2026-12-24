@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.6.0
+# Shahriar VPN (Android) v1.7.0
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -124,3 +124,18 @@ blocked state, phone-only items labelled), android-emulator-testing
   config with this phone's ID, Free config, import). Honest limit: the
   app cannot create Proton accounts/configs automatically; each phone
   needs its own free config and .conf/private keys must never be shared.
+
+
+## v1.6.1 guide videos in menu (2026-12-24)
+Config Guide in Settings + Tools + empty states: both guide videos
+(config guide + A-Z app tour) embedded in the APK and playable offline
+in-app with play/pause/seek/fullscreen, plus a 13-step tappable checklist
+(Proton account/downloads, Free-not-Standard, Device ID copy, Accelerator
+ON / port forwarding OFF, server choice, never-share warning, disconnect
+other VPN, real import, connect + IP check, Kill Switch Test, Always-on/
+Block + restore, delete .conf / own config per phone) with persistent
+ticks and reset. APK is larger because the videos live inside it.
+
+
+## v1.7.0 professional rebuild (2026-12-24)
+Connection details, server sort/filter + recent + ping bars, trusted-network management, account/device section, diagnostics, changelog, onboarding carousel, QR camera scan, refined design; Config Guide videos/checklist in menu. Paid-server features still honestly omitted.

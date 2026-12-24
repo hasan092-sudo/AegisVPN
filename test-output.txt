@@ -134,4 +134,18 @@ ok - device id prefix
 ok - device ids differ per seed
 ok - ambiguous chars rejected in device id
 ok - null device id rejected
-ALL 136 TESTS PASSED
+ok - guide has 13 steps
+ok - guide count clamps stray bits
+ok - guide tick on
+ok - guide tick off
+ok - guide out-of-range step ignored
+ok - guide last step tickable
+ok - video clock m:ss
+ok - ping labels honest
+ok - ping bar monotonic
+ok - endpoint masked
+ok - endpoint mask edge cases
+ok - recent dedup newest first
+ok - recent capped
+ok - changelog present
+ALL 150 TESTS PASSED

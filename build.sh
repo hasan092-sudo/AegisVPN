@@ -7,7 +7,7 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$HOME/workspace/toolchain/android-sdk
 BT=$SDK/build-tools/35.0.0
 AJAR=$SDK/platforms/android-34/android.jar
-VER=1.6.0; CODE=9
+VER=1.7.0; CODE=11
 OUT=../ShahriarVPN-v$VER.apk
 
 rm -rf build && mkdir -p build/classes build/dex build/gen build/aar build/test-classes
@@ -25,7 +25,7 @@ java -cp build/test-classes:build/aar/tunnel/classes.jar:$AJAR com.shahriar.vpn.
 
 echo "== resources =="
 $BT/aapt2 compile --dir res -o build/res.zip
-$BT/aapt2 link -o build/unsigned.apk -I "$AJAR" --manifest AndroidManifest.xml build/res.zip \
+$BT/aapt2 link -o build/unsigned.apk -I "$AJAR" --manifest AndroidManifest.xml build/res.zip -0 mp4 \
   --min-sdk-version 26 --target-sdk-version 34 --version-code $CODE --version-name $VER \
   --java build/gen
 

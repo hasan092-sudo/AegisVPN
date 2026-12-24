@@ -203,9 +203,9 @@ public final class Ui {
             if (!still) phase += 0.008f; // slower drift: premium, not busy
             float ax = (float) Math.sin(phase) * w * 0.08f;
             float ay = (float) Math.cos(phase * 0.8f) * h * 0.025f;
-            glow(cv, w * 0.30f + ax, h * 0.16f + ay, w * 0.80f, ACCENT, dark ? 36 : 20);
-            glow(cv, w * 0.85f - ax, h * 0.34f - ay, w * 0.62f, ACCENT2, dark ? 22 : 14);
-            glow(cv, w * 0.55f + ax * 0.6f, h * 0.92f, w * 0.70f, ACCENT, dark ? 15 : 8);
+            glow(cv, w * 0.30f + ax, h * 0.16f + ay, w * 0.80f, ACCENT, dark ? 24 : 13);
+            glow(cv, w * 0.85f - ax, h * 0.34f - ay, w * 0.62f, ACCENT2, dark ? 14 : 9);
+            glow(cv, w * 0.55f + ax * 0.6f, h * 0.92f, w * 0.70f, ACCENT, dark ? 9 : 5);
             for (int i = 0; i < 2; i++) {
                 Path bp = new Path();
                 float y0 = h * (0.10f + i * 0.07f) + ay * (i == 0 ? 1 : -1);

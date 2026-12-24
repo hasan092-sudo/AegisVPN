@@ -40,6 +40,11 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <activity
+            android:name=".VideoActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <!-- Official WireGuard GoBackend VPN service (from tunnel library) -->
         <service
             android:name="com.wireguard.android.backend.GoBackend$VpnService"

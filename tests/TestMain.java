@@ -277,6 +277,36 @@ public final class TestMain {
         check(!Logic.formatDeviceId(1).equals(Logic.formatDeviceId(2)), "device ids differ per seed");
         check(!Logic.validDeviceId("ShahriarVPN-0000"), "ambiguous chars rejected in device id");
         check(!Logic.validDeviceId(null), "null device id rejected");
+        // v1.6.1 guide checklist + video clock
+        check(Logic.GUIDE_STEP_COUNT == 13, "guide has 13 steps");
+        check(Logic.guideDoneCount(0) == 0 && Logic.guideDoneCount(-1) == 13,
+                "guide count clamps stray bits");
+        int gm = Logic.guideToggle(0, 0);
+        check(Logic.guideDone(gm, 0) && Logic.guideDoneCount(gm) == 1, "guide tick on");
+        check(Logic.guideToggle(gm, 0) == 0, "guide tick off");
+        check(Logic.guideToggle(gm, 99) == gm && Logic.guideToggle(gm, -1) == gm,
+                "guide out-of-range step ignored");
+        check(!Logic.guideDone(gm, 12) && Logic.guideDone(Logic.guideToggle(gm, 12), 12),
+                "guide last step tickable");
+        check(Logic.formatClock(0).equals("0:00") && Logic.formatClock(85000).equals("1:25")
+                && Logic.formatClock(86800).equals("1:26")
+                && Logic.formatClock(-500).equals("0:00")
+                && Logic.formatClock(600000).equals("10:00"), "video clock m:ss");
+        // v1.7.0 professional completeness
+        check(Logic.pingLabel(-1).equals("unknown") && Logic.pingLabel(40).equals("excellent")
+                && Logic.pingLabel(300).equals("slow"), "ping labels honest");
+        check(Logic.pingBar(-1) == 0f && Logic.pingBar(0) == 1f
+                && Logic.pingBar(200) > Logic.pingBar(350), "ping bar monotonic");
+        check(Logic.maskEndpoint("sg-free-01.protonvpn.net:51820")
+                .equals("sg-free-01.\u2022\u2022\u2022.net:51820"), "endpoint masked");
+        check(Logic.maskEndpoint(null).equals("\u2014")
+                && Logic.maskEndpoint("[2001:db8::1]:51820").equals("[IPv6]:51820"),
+                "endpoint mask edge cases");
+        java.util.List<String> rec = Logic.recentUpdated(
+                java.util.Arrays.asList("a","b","c"), "b", 3);
+        check(rec.equals(java.util.Arrays.asList("b","a","c")), "recent dedup newest first");
+        check(Logic.recentUpdated(rec, "d", 3).size() == 3, "recent capped");
+        check(Logic.CHANGELOG.contains("v1.7.0"), "changelog present");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }
