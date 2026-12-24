@@ -177,6 +177,10 @@ public final class VpnController {
                                     "VPN data today passed " + as.dataAlertMb() + " MB ("
                                     + Logic.formatBytes(used) + ").");
                             AppLog.log(app, "Data alert: " + Logic.formatBytes(used));
+                            if (as.dataLimitPause() && isTunnelUp()) {
+                                AppLog.log(app, "Data limit reached — pausing 60 min");
+                                pauseTimed(60);
+                            }
                         }
                     } catch (Exception ignored) { }
                     if (!prefs.getBoolean("desired_connected", false) || trustedPause

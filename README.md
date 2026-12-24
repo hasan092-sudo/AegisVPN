@@ -1,4 +1,4 @@
-# Aegis VPN (Android) v1.8.1
+# Aegis VPN (Android) v1.9.0
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -147,3 +147,12 @@ Off), each with its own easing curve and transform, live preview, speed
 Slow/Normal/Fast, stagger toggle. Applies to tabs, cards, hero ring,
 buttons, toggles, dialogs, splash, graph and background drift. System
 Remove-animations forces Off.
+
+## v1.9.0 styles + full feature parity (2026-12-24)
+12 animation styles (each distinct curve+transform) and 12 UI design
+styles with live previews, accent/custom colour, corner/glass/font/density,
+drift/press/haptic controls. Feature matrix vs Proton/Mullvad/Nord/Express/
+Surfshark/Windscribe/IVPN/Urban/WG Tunnel in feature-matrix.md; added split
+inverse, always-protect SSIDs, tags, ZIP import, malware/family DNS, ping
+history graph, custom pause, data-limit auto-pause, clear log, encrypted
+backup, battery saver, protocol/security info.

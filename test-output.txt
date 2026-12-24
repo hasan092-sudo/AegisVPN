@@ -290,6 +290,214 @@ ok - bounce gets time to bounce
 ok - speed slow > normal > fast
 ok - stagger by style
 ok - anim style clamped (corrupt backup safe)
+ok - 12 UI design styles
+ok - Aegis dark text/bg contrast
+ok - Aegis dark muted/bg contrast
+ok - Aegis dark faint/bg contrast
+ok - Aegis dark on-accent contrast
+ok - Aegis dark text/card contrast
+ok - Aegis light text/bg contrast
+ok - Aegis light muted/bg contrast
+ok - Aegis light faint/bg contrast
+ok - Aegis light on-accent contrast
+ok - Aegis light text/card contrast
+ok - Midnight dark text/bg contrast
+ok - Midnight dark muted/bg contrast
+ok - Midnight dark faint/bg contrast
+ok - Midnight dark on-accent contrast
+ok - Midnight dark text/card contrast
+ok - Midnight light text/bg contrast
+ok - Midnight light muted/bg contrast
+ok - Midnight light faint/bg contrast
+ok - Midnight light on-accent contrast
+ok - Midnight light text/card contrast
+ok - Emerald dark text/bg contrast
+ok - Emerald dark muted/bg contrast
+ok - Emerald dark faint/bg contrast
+ok - Emerald dark on-accent contrast
+ok - Emerald dark text/card contrast
+ok - Emerald light text/bg contrast
+ok - Emerald light muted/bg contrast
+ok - Emerald light faint/bg contrast
+ok - Emerald light on-accent contrast
+ok - Emerald light text/card contrast
+ok - Violet dark text/bg contrast
+ok - Violet dark muted/bg contrast
+ok - Violet dark faint/bg contrast
+ok - Violet dark on-accent contrast
+ok - Violet dark text/card contrast
+ok - Violet light text/bg contrast
+ok - Violet light muted/bg contrast
+ok - Violet light faint/bg contrast
+ok - Violet light on-accent contrast
+ok - Violet light text/card contrast
+ok - Ocean dark text/bg contrast
+ok - Ocean dark muted/bg contrast
+ok - Ocean dark faint/bg contrast
+ok - Ocean dark on-accent contrast
+ok - Ocean dark text/card contrast
+ok - Ocean light text/bg contrast
+ok - Ocean light muted/bg contrast
+ok - Ocean light faint/bg contrast
+ok - Ocean light on-accent contrast
+ok - Ocean light text/card contrast
+ok - Sunset dark text/bg contrast
+ok - Sunset dark muted/bg contrast
+ok - Sunset dark faint/bg contrast
+ok - Sunset dark on-accent contrast
+ok - Sunset dark text/card contrast
+ok - Sunset light text/bg contrast
+ok - Sunset light muted/bg contrast
+ok - Sunset light faint/bg contrast
+ok - Sunset light on-accent contrast
+ok - Sunset light text/card contrast
+ok - Rose dark text/bg contrast
+ok - Rose dark muted/bg contrast
+ok - Rose dark faint/bg contrast
+ok - Rose dark on-accent contrast
+ok - Rose dark text/card contrast
+ok - Rose light text/bg contrast
+ok - Rose light muted/bg contrast
+ok - Rose light faint/bg contrast
+ok - Rose light on-accent contrast
+ok - Rose light text/card contrast
+ok - Mono dark text/bg contrast
+ok - Mono dark muted/bg contrast
+ok - Mono dark faint/bg contrast
+ok - Mono dark on-accent contrast
+ok - Mono dark text/card contrast
+ok - Mono light text/bg contrast
+ok - Mono light muted/bg contrast
+ok - Mono light faint/bg contrast
+ok - Mono light on-accent contrast
+ok - Mono light text/card contrast
+ok - Glass dark text/bg contrast
+ok - Glass dark muted/bg contrast
+ok - Glass dark faint/bg contrast
+ok - Glass dark on-accent contrast
+ok - Glass dark text/card contrast
+ok - Glass light text/bg contrast
+ok - Glass light muted/bg contrast
+ok - Glass light faint/bg contrast
+ok - Glass light on-accent contrast
+ok - Glass light text/card contrast
+ok - Solid dark text/bg contrast
+ok - Solid dark muted/bg contrast
+ok - Solid dark faint/bg contrast
+ok - Solid dark on-accent contrast
+ok - Solid dark text/card contrast
+ok - Solid light text/bg contrast
+ok - Solid light muted/bg contrast
+ok - Solid light faint/bg contrast
+ok - Solid light on-accent contrast
+ok - Solid light text/card contrast
+ok - Neon dark text/bg contrast
+ok - Neon dark muted/bg contrast
+ok - Neon dark faint/bg contrast
+ok - Neon dark on-accent contrast
+ok - Neon dark text/card contrast
+ok - Neon light text/bg contrast
+ok - Neon light muted/bg contrast
+ok - Neon light faint/bg contrast
+ok - Neon light on-accent contrast
+ok - Neon light text/card contrast
+ok - Paper dark text/bg contrast
+ok - Paper dark muted/bg contrast
+ok - Paper dark faint/bg contrast
+ok - Paper dark on-accent contrast
+ok - Paper dark text/card contrast
+ok - Paper light text/bg contrast
+ok - Paper light muted/bg contrast
+ok - Paper light faint/bg contrast
+ok - Paper light on-accent contrast
+ok - Paper light text/card contrast
+ok - UI palettes distinct: Aegis vs Midnight (14 fields)
+ok - UI palettes distinct: Aegis vs Emerald (14 fields)
+ok - UI palettes distinct: Aegis vs Violet (14 fields)
+ok - UI palettes distinct: Aegis vs Ocean (14 fields)
+ok - UI palettes distinct: Aegis vs Sunset (14 fields)
+ok - UI palettes distinct: Aegis vs Rose (14 fields)
+ok - UI palettes distinct: Aegis vs Mono (14 fields)
+ok - UI palettes distinct: Aegis vs Glass (14 fields)
+ok - UI palettes distinct: Aegis vs Solid (14 fields)
+ok - UI palettes distinct: Aegis vs Neon (14 fields)
+ok - UI palettes distinct: Aegis vs Paper (14 fields)
+ok - UI palettes distinct: Midnight vs Emerald (13 fields)
+ok - UI palettes distinct: Midnight vs Violet (13 fields)
+ok - UI palettes distinct: Midnight vs Ocean (12 fields)
+ok - UI palettes distinct: Midnight vs Sunset (14 fields)
+ok - UI palettes distinct: Midnight vs Rose (13 fields)
+ok - UI palettes distinct: Midnight vs Mono (12 fields)
+ok - UI palettes distinct: Midnight vs Glass (12 fields)
+ok - UI palettes distinct: Midnight vs Solid (13 fields)
+ok - UI palettes distinct: Midnight vs Neon (14 fields)
+ok - UI palettes distinct: Midnight vs Paper (14 fields)
+ok - UI palettes distinct: Emerald vs Violet (14 fields)
+ok - UI palettes distinct: Emerald vs Ocean (13 fields)
+ok - UI palettes distinct: Emerald vs Sunset (14 fields)
+ok - UI palettes distinct: Emerald vs Rose (14 fields)
+ok - UI palettes distinct: Emerald vs Mono (13 fields)
+ok - UI palettes distinct: Emerald vs Glass (13 fields)
+ok - UI palettes distinct: Emerald vs Solid (13 fields)
+ok - UI palettes distinct: Emerald vs Neon (14 fields)
+ok - UI palettes distinct: Emerald vs Paper (14 fields)
+ok - UI palettes distinct: Violet vs Ocean (13 fields)
+ok - UI palettes distinct: Violet vs Sunset (14 fields)
+ok - UI palettes distinct: Violet vs Rose (13 fields)
+ok - UI palettes distinct: Violet vs Mono (13 fields)
+ok - UI palettes distinct: Violet vs Glass (13 fields)
+ok - UI palettes distinct: Violet vs Solid (14 fields)
+ok - UI palettes distinct: Violet vs Neon (14 fields)
+ok - UI palettes distinct: Violet vs Paper (14 fields)
+ok - UI palettes distinct: Ocean vs Sunset (14 fields)
+ok - UI palettes distinct: Ocean vs Rose (13 fields)
+ok - UI palettes distinct: Ocean vs Mono (12 fields)
+ok - UI palettes distinct: Ocean vs Glass (12 fields)
+ok - UI palettes distinct: Ocean vs Solid (13 fields)
+ok - UI palettes distinct: Ocean vs Neon (14 fields)
+ok - UI palettes distinct: Ocean vs Paper (14 fields)
+ok - UI palettes distinct: Sunset vs Rose (14 fields)
+ok - UI palettes distinct: Sunset vs Mono (14 fields)
+ok - UI palettes distinct: Sunset vs Glass (14 fields)
+ok - UI palettes distinct: Sunset vs Solid (13 fields)
+ok - UI palettes distinct: Sunset vs Neon (14 fields)
+ok - UI palettes distinct: Sunset vs Paper (14 fields)
+ok - UI palettes distinct: Rose vs Mono (13 fields)
+ok - UI palettes distinct: Rose vs Glass (13 fields)
+ok - UI palettes distinct: Rose vs Solid (14 fields)
+ok - UI palettes distinct: Rose vs Neon (14 fields)
+ok - UI palettes distinct: Rose vs Paper (14 fields)
+ok - UI palettes distinct: Mono vs Glass (12 fields)
+ok - UI palettes distinct: Mono vs Solid (13 fields)
+ok - UI palettes distinct: Mono vs Neon (14 fields)
+ok - UI palettes distinct: Mono vs Paper (14 fields)
+ok - UI palettes distinct: Glass vs Solid (13 fields)
+ok - UI palettes distinct: Glass vs Neon (14 fields)
+ok - UI palettes distinct: Glass vs Paper (14 fields)
+ok - UI palettes distinct: Solid vs Neon (14 fields)
+ok - UI palettes distinct: Solid vs Paper (14 fields)
+ok - UI palettes distinct: Neon vs Paper (14 fields)
+ok - glass soft corners, solid sharp corners
+ok - glass translucent, solid opaque
+ok - UI style clamped (corrupt backup safe)
+ok - custom accent text colour readable
+ok - hsv red
+ok - hsv green
+ok - hsv blue
+ok - included apps written
+ok - inverse clears excluded
+ok - parser sees included apps
+ok - split modes switch cleanly
+ok - ping hist first
+ok - ping hist capped
+ok - ping hist parse
+ok - zip conf ok
+ok - zip traversal rejected
+ok - zip non-conf rejected
+ok - encrypted backup header
+ok - encrypted backup round-trip
+ok - encrypted backup wrong password fails
+ok - contrast black/white ~21
 ok - background drift follows style
 ok - device id format valid
 ok - device id prefix
@@ -317,4 +525,4 @@ ok - on-accent contrast AA
 ok - light text contrast
 ok - light muted contrast AA
 ok - contrast black-white is 21
-ALL 319 TESTS PASSED
+ALL 527 TESTS PASSED

@@ -334,6 +334,63 @@ public final class TestMain {
                 && Logic.animStaggers(Logic.ANIM_SPRING), "stagger by style");
         check(Logic.clampAnimStyle(-5) == 0 && Logic.clampAnimStyle(99) == 11,
                 "anim style clamped (corrupt backup safe)");
+        // UI design styles: distinct palettes, contrast >=4.5 both variants
+        check(Logic.UI_NAMES.length == 12, "12 UI design styles");
+        for (int st = 0; st < 12; st++) for (int v = 0; v < 2; v++) {
+            int[] pal = Logic.uiPalette(st, v == 0);
+            String nm = Logic.UI_NAMES[st] + (v == 0 ? " dark" : " light");
+            check(Logic.contrastRatio(pal[5], pal[0]) >= 4.5, nm + " text/bg contrast");
+            check(Logic.contrastRatio(pal[6], pal[0]) >= 4.5, nm + " muted/bg contrast");
+            check(Logic.contrastRatio(pal[7], pal[0]) >= 4.5, nm + " faint/bg contrast");
+            check(Logic.contrastRatio(pal[12], pal[8]) >= 4.5, nm + " on-accent contrast");
+            check(Logic.contrastRatio(pal[5], pal[2]) >= 4.5, nm + " text/card contrast");
+        }
+        for (int a = 0; a < 12; a++) for (int b = a + 1; b < 12; b++) {
+            int[] pa = Logic.uiPalette(a, true), pb = Logic.uiPalette(b, true);
+            int diff = 0;
+            for (int i = 0; i < pa.length; i++) if (pa[i] != pb[i]) diff++;
+            check(diff >= 8, "UI palettes distinct: " + Logic.UI_NAMES[a]
+                    + " vs " + Logic.UI_NAMES[b] + " (" + diff + " fields)");
+        }
+        check(Logic.UI_RADIUS[8] > 1.4f && Logic.UI_RADIUS[9] < 0.5f,
+                "glass soft corners, solid sharp corners");
+        check(Logic.UI_CARD_ALPHA[8] < 200 && Logic.UI_CARD_ALPHA[9] == 255,
+                "glass translucent, solid opaque");
+        check(Logic.clampUiStyle(-3) == 0 && Logic.clampUiStyle(99) == 11,
+                "UI style clamped (corrupt backup safe)");
+        check(Logic.onAccentFor(0xFF000000) == 0xFFFFFFFF
+                && Logic.onAccentFor(0xFFFFFFFF) == 0xFF000000,
+                "custom accent text colour readable");
+        check(Logic.hsvToArgb(0f, 1f, 1f) == 0xFFFF0000, "hsv red");
+        check(Logic.hsvToArgb(120f, 1f, 1f) == 0xFF00FF00, "hsv green");
+        check(Logic.hsvToArgb(240f, 1f, 1f) == 0xFF0000FF, "hsv blue");
+        // v1.9 feature batch
+        String inc = Logic.withIncludedApps(CONF, Arrays.asList("com.bank", "org.chat"));
+        check(Logic.includedApps(inc).size() == 2, "included apps written");
+        check(Logic.excludedApps(inc).isEmpty(), "inverse clears excluded");
+        Config ci = Config.parse(new ByteArrayInputStream(inc.getBytes(StandardCharsets.UTF_8)));
+        check(ci.getInterface().getIncludedApplications().contains("com.bank"),
+                "parser sees included apps");
+        String backToEx = Logic.withExcludedApps(inc, Arrays.asList("com.game"));
+        check(Logic.includedApps(backToEx).isEmpty()
+                && Logic.excludedApps(backToEx).size() == 1, "split modes switch cleanly");
+        check(Logic.appendPingHistory("", 42, 30).equals("42"), "ping hist first");
+        check(Logic.appendPingHistory("1,2,3", 4, 3).equals("2,3,4"), "ping hist capped");
+        check(Logic.parsePingHistory("10,20,30").length == 3
+                && Logic.parsePingHistory("junk").length == 0, "ping hist parse");
+        check(Logic.zipEntryIsConf("a/b/server.conf"), "zip conf ok");
+        check(!Logic.zipEntryIsConf("../evil.conf"), "zip traversal rejected");
+        check(!Logic.zipEntryIsConf("readme.txt"), "zip non-conf rejected");
+        String enc = Logic.encryptBackup("{\"app\":\"AegisVPN\"}", "secret123");
+        check(enc.startsWith("AEGIS-ENC-1"), "encrypted backup header");
+        check(Logic.decryptBackup(enc, "secret123").contains("AegisVPN"),
+                "encrypted backup round-trip");
+        boolean wrongPwFailed = false;
+        try { Logic.decryptBackup(enc, "wrong-password"); }
+        catch (Exception e) { wrongPwFailed = true; }
+        check(wrongPwFailed, "encrypted backup wrong password fails");
+        check(Logic.contrastRatio(0xFF000000, 0xFFFFFFFF) > 20.9,
+                "contrast black/white ~21");
         check(Logic.animDriftFactor(Logic.ANIM_OFF) == 0f
                 && Logic.animDriftFactor(Logic.ANIM_BOUNCY) > 1f,
                 "background drift follows style");

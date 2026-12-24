@@ -20,6 +20,7 @@ public final class ProfileStore {
         public String country;   // display label
         public String conf;      // full wg-quick config text
         public boolean favourite; public int order;
+        public String tag = ""; // group/tag label, e.g. Work, Fast
         public boolean inPool = true; // in fastest/failover auto pool
     }
 
@@ -39,7 +40,7 @@ public final class ProfileStore {
     private static Profile copy(Profile p) {
         Profile c = new Profile();
         c.id = p.id; c.name = p.name; c.country = p.country; c.conf = p.conf;
-        c.favourite = p.favourite; c.order = p.order; c.inPool = p.inPool;
+        c.favourite = p.favourite; c.order = p.order; c.inPool = p.inPool; c.tag = p.tag;
         return c;
     }
     public List<Profile> list() {
@@ -69,6 +70,7 @@ public final class ProfileStore {
                 p.favourite = Boolean.parseBoolean(meta.getProperty("favourite","false"));
                 try{p.order=Integer.parseInt(meta.getProperty("order","0"));}catch(Exception e){p.order=0;}
                 p.inPool = Boolean.parseBoolean(meta.getProperty("pool","true"));
+                p.tag = meta.getProperty("tag", "");
                 out.add(p);
             } catch (Exception ignored) { }
         }
@@ -110,6 +112,7 @@ public final class ProfileStore {
         meta.setProperty("favourite", String.valueOf(p.favourite));
         meta.setProperty("order", String.valueOf(p.order));
         meta.setProperty("pool", String.valueOf(p.inPool));
+        meta.setProperty("tag", p.tag == null ? "" : p.tag);
         File mf = new File(dir, p.id + ".meta");
         File tmp = new File(dir, p.id + ".meta.tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {

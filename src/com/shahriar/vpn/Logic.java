@@ -118,7 +118,8 @@ public final class Logic {
                 }
                 inInterface = false;
             }
-            if (t.toLowerCase(Locale.ROOT).startsWith("excludedapplications")) continue;
+            if (t.toLowerCase(Locale.ROOT).startsWith("excludedapplications")
+                    || t.toLowerCase(Locale.ROOT).startsWith("includedapplications")) continue;
             out.add(raw);
         }
         if (inInterface && !inserted && !packages.isEmpty())
@@ -133,6 +134,98 @@ public final class Logic {
             p = p.trim(); if (!p.isEmpty()) list.add(p);
         }
         return list;
+    }
+
+    /** Split-tunnel inverse: ONLY these apps use the VPN. */
+    public static String withIncludedApps(String conf, List<String> packages) {
+        String base = withExcludedApps(conf, new ArrayList<>());
+        if (packages.isEmpty()) return base;
+        List<String> out = new ArrayList<>();
+        boolean inInterface = false, inserted = false;
+        for (String raw : base.split("\\R", -1)) {
+            String t = raw.trim();
+            if (isSection(t, "Interface")) inInterface = true;
+            else if (t.startsWith("[")) {
+                if (inInterface && !inserted) {
+                    out.add("IncludedApplications = " + join(packages));
+                    inserted = true;
+                }
+                inInterface = false;
+            }
+            out.add(raw);
+        }
+        if (inInterface && !inserted)
+            out.add("IncludedApplications = " + join(packages));
+        return String.join("\n", out);
+    }
+    public static List<String> includedApps(String conf) {
+        List<String> list = new ArrayList<>();
+        String v = configValue(conf, "IncludedApplications");
+        if (v != null) for (String p : v.split(",")) {
+            p = p.trim(); if (!p.isEmpty()) list.add(p);
+        }
+        return list;
+    }
+    /** Ping history stored as comma list, newest last, capped. */
+    public static String appendPingHistory(String old, long pingMs, int cap) {
+        List<String> parts = new ArrayList<>();
+        if (old != null && !old.isEmpty())
+            for (String x : old.split(",")) if (!x.trim().isEmpty()) parts.add(x.trim());
+        if (pingMs >= 0) parts.add(String.valueOf(pingMs));
+        while (parts.size() > Math.max(1, cap)) parts.remove(0);
+        return String.join(",", parts);
+    }
+    public static long[] parsePingHistory(String s) {
+        if (s == null || s.isEmpty()) return new long[0];
+        List<Long> out = new ArrayList<>();
+        for (String x : s.split(",")) {
+            try { out.add(Long.parseLong(x.trim())); } catch (Exception ignored) { }
+        }
+        long[] r = new long[out.size()];
+        for (int i = 0; i < r.length; i++) r[i] = out.get(i);
+        return r;
+    }
+    /** ZIP entry safe to import as a config? (.conf only, no path tricks) */
+    public static boolean zipEntryIsConf(String name) {
+        if (name == null) return false;
+        String n = name.replace('\\', '/');
+        if (n.contains("../") || n.startsWith("/") || n.endsWith("/")) return false;
+        return n.toLowerCase(Locale.ROOT).endsWith(".conf");
+    }
+    // Password-encrypted settings backup: PBKDF2 + AES-GCM, Base64 payload.
+    public static String encryptBackup(String plain, String password) throws Exception {
+        byte[] salt = new byte[16], iv = new byte[12];
+        java.security.SecureRandom rnd = new java.security.SecureRandom();
+        rnd.nextBytes(salt); rnd.nextBytes(iv);
+        javax.crypto.SecretKey key = backupKey(password, salt);
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, key,
+                new javax.crypto.spec.GCMParameterSpec(128, iv));
+        byte[] ct = c.doFinal(plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.util.Base64.Encoder e = java.util.Base64.getEncoder();
+        return "AEGIS-ENC-1\n" + e.encodeToString(salt) + "\n"
+                + e.encodeToString(iv) + "\n" + e.encodeToString(ct);
+    }
+    public static String decryptBackup(String payload, String password) throws Exception {
+        String[] parts = payload.trim().split("\\R");
+        if (parts.length != 4 || !"AEGIS-ENC-1".equals(parts[0].trim()))
+            throw new IllegalArgumentException("not an encrypted Aegis backup");
+        java.util.Base64.Decoder d = java.util.Base64.getDecoder();
+        byte[] salt = d.decode(parts[1].trim()), iv = d.decode(parts[2].trim());
+        byte[] ct = d.decode(parts[3].trim());
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, backupKey(password, salt),
+                new javax.crypto.spec.GCMParameterSpec(128, iv));
+        return new String(c.doFinal(ct), java.nio.charset.StandardCharsets.UTF_8);
+    }
+    private static javax.crypto.SecretKey backupKey(String password, byte[] salt)
+            throws Exception {
+        javax.crypto.SecretKeyFactory f =
+                javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        java.security.spec.KeySpec spec = new javax.crypto.spec.PBEKeySpec(
+                password.toCharArray(), salt, 120_000, 256);
+        return new javax.crypto.spec.SecretKeySpec(
+                f.generateSecret(spec).getEncoded(), "AES");
     }
 
     private static String join(List<String> items) {
@@ -723,6 +816,83 @@ public final class Logic {
         }
     }
 
+    // ---- UI design styles: distinct palette + surface character each.
+    // Palette fields: BG BG2 CARD CARD2 STROKE TEXT MUTED FAINT ACCENT
+    // ACCENT2 DANGER AMBER ON_ACCENT NAV_BG. Contrast >=4.5:1 tested.
+    public static final String[] UI_NAMES = {"Aegis", "Midnight", "Emerald", "Violet", "Ocean", "Sunset", "Rose", "Mono", "Glass", "Solid", "Neon", "Paper"};
+    public static final String[] UI_DESCS = {
+            "Ink-navy + mint, the Aegis default",
+            "Deep blue night, calm and focused",
+            "Forest green, fresh and quiet",
+            "Purple dusk, rich and soft",
+            "Deep sea teal-blue",
+            "Warm orange-pink dusk",
+            "Soft pink, gentle and premium",
+            "Graphite black & white, no colour",
+            "Translucent glass layers, big soft corners",
+            "Flat solid surfaces, small corners, amber accent",
+            "Black with neon green outline glow",
+            "Warm paper tones, book-like calm",
+    };
+    public static final float[] UI_RADIUS = {1.0f, 1.0f, 1.1f, 1.25f, 1.1f, 1.3f, 1.35f, 0.7f, 1.6f, 0.35f, 0.9f, 0.8f};
+    public static final int[] UI_CARD_ALPHA = {255, 255, 255, 255, 255, 255, 255, 255, 175, 255, 235, 255};
+    public static final int[][][] UI_PALETTES = {
+            { {0xFF07090F, 0xFF0B0E16, 0xFF10141F, 0xFF171C2A, 0xFF232A3D, 0xFFF4F6FA, 0xFFA3ABC0, 0xFF8E97AF, 0xFF2EE6A8, 0xFF8B7CFF, 0xFFFF6473, 0xFFF2B84B, 0xFF04120C, 0xFF0D1019}, {0xFFF5F6F9, 0xFFECEEF4, 0xFFFFFFFF, 0xFFEFF1F7, 0xFFDCE1EC, 0xFF10131C, 0xFF576176, 0xFF626C82, 0xFF047857, 0xFF6D5DF6, 0xFFC22E44, 0xFF8F620E, 0xFFFFFFFF, 0xFFFFFFFF} }, // Aegis
+            { {0xFF030612, 0xFF060B1E, 0xFF0A1128, 0xFF111A38, 0xFF1E2A52, 0xFFEDF1FF, 0xFFA8B4D8, 0xFF8D9BC4, 0xFF5EA8FF, 0xFF9D7BFF, 0xFFFF6B7A, 0xFFF5C04E, 0xFF03122B, 0xFF050A1A}, {0xFFEEF2FB, 0xFFE2E9F7, 0xFFFFFFFF, 0xFFE8EEFA, 0xFFCBD8F0, 0xFF0B1430, 0xFF4A5A80, 0xFF55688F, 0xFF1D5FD1, 0xFF6A3DF0, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Midnight
+            { {0xFF04120C, 0xFF071A12, 0xFF0A241A, 0xFF10301F, 0xFF1C4630, 0xFFEDFAF2, 0xFFA5C9B4, 0xFF8AB09A, 0xFF34E39A, 0xFF2DD4BF, 0xFFFF6B7A, 0xFFF2C14E, 0xFF03170E, 0xFF05160E}, {0xFFEFF8F2, 0xFFE0F0E6, 0xFFFFFFFF, 0xFFE6F4EB, 0xFFCBE6D4, 0xFF0A2116, 0xFF466354, 0xFF51705F, 0xFF047857, 0xFF0F766E, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Emerald
+            { {0xFF0D0718, 0xFF150B26, 0xFF1C1033, 0xFF271847, 0xFF3A2666, 0xFFF3EEFF, 0xFFBCAEE0, 0xFFA08CC8, 0xFFA78BFA, 0xFFE879F9, 0xFFFF6B8A, 0xFFF5C04E, 0xFF180A33, 0xFF100822}, {0xFFF4F0FC, 0xFFE9E1F8, 0xFFFFFFFF, 0xFFEFE9FB, 0xFFDACFF2, 0xFF1D1038, 0xFF5A4A82, 0xFF66548F, 0xFF6D28D9, 0xFFA21CAF, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Violet
+            { {0xFF03141C, 0xFF06202C, 0xFF0A2A38, 0xFF0F3748, 0xFF1B4A5E, 0xFFEAF7FC, 0xFFA3C6D4, 0xFF86ACBC, 0xFF38D6E8, 0xFF3B82F6, 0xFFFF6B7A, 0xFFF5C04E, 0xFF03202A, 0xFF041A24}, {0xFFEDF6F9, 0xFFDDEEF3, 0xFFFFFFFF, 0xFFE4F2F6, 0xFFC4DEE8, 0xFF0A2530, 0xFF466676, 0xFF51707F, 0xFF0369A1, 0xFF1D4ED8, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Ocean
+            { {0xFF170B08, 0xFF22100B, 0xFF2E1610, 0xFF3D1E16, 0xFF5A2E22, 0xFFFFF3EC, 0xFFD8B4A3, 0xFFBE9784, 0xFFFF9E57, 0xFFFF5E7A, 0xFFFF5E5E, 0xFFFFC24E, 0xFF2B1206, 0xFF1C0D09}, {0xFFFCF2EC, 0xFFF7E4D8, 0xFFFFFFFF, 0xFFFAEDE4, 0xFFEED3C2, 0xFF33160C, 0xFF7A5240, 0xFF85604C, 0xFFC2410C, 0xFFBE123C, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Sunset
+            { {0xFF180710, 0xFF220B18, 0xFF2E1022, 0xFF3D1730, 0xFF5A2647, 0xFFFFF0F6, 0xFFD8AAC0, 0xFFBE8CA6, 0xFFFF7AB0, 0xFFC084FC, 0xFFFF5E6E, 0xFFF5C04E, 0xFF2B0A1A, 0xFF1C0813}, {0xFFFCF0F5, 0xFFF7E0EB, 0xFFFFFFFF, 0xFFFAE9F1, 0xFFEEC9DA, 0xFF330F22, 0xFF7A4A62, 0xFF856075, 0xFFBE185D, 0xFF7E22CE, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Rose
+            { {0xFF0A0A0B, 0xFF121214, 0xFF1A1A1D, 0xFF242428, 0xFF36363C, 0xFFF5F5F7, 0xFFB0B0B8, 0xFF96969F, 0xFFE8E8EC, 0xFFA8A8B2, 0xFFFF6B7A, 0xFFF5C04E, 0xFF111113, 0xFF0E0E10}, {0xFFF4F4F6, 0xFFE8E8EC, 0xFFFFFFFF, 0xFFEFEFF2, 0xFFD8D8DE, 0xFF141416, 0xFF55555E, 0xFF61616B, 0xFF26262B, 0xFF55555E, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Mono
+            { {0xFF0A0E1C, 0xFF10162A, 0xFF1A2138, 0xFF232C47, 0xFF39466B, 0xFFF2F5FF, 0xFFB2BDD8, 0xFF98A5C4, 0xFF4ADECE, 0xFF93A5FD, 0xFFFF6B7A, 0xFFF5C04E, 0xFF04201C, 0xFF0C1122}, {0xFFEEF1F9, 0xFFDFE6F4, 0xFFFFFFFF, 0xFFE9EEF8, 0xFFC6D2EA, 0xFF10182E, 0xFF4E5C7E, 0xFF5A6890, 0xFF0F766E, 0xFF4F46E5, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Glass
+            { {0xFF101014, 0xFF16161A, 0xFF1E1E24, 0xFF28282F, 0xFF3A3A44, 0xFFF6F6F8, 0xFFB4B4BE, 0xFF9A9AA6, 0xFFFFC24E, 0xFF5EA8FF, 0xFFFF6B7A, 0xFFFFC24E, 0xFF1A1204, 0xFF141418}, {0xFFF2F2F4, 0xFFE6E6EA, 0xFFFFFFFF, 0xFFECECF0, 0xFFD4D4DC, 0xFF16161A, 0xFF55555F, 0xFF62626C, 0xFF92400E, 0xFF1D4ED8, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Solid
+            { {0xFF020604, 0xFF04100A, 0xFF071A10, 0xFF0B2618, 0xFF14532D, 0xFFEFFFF5, 0xFFA9D8BC, 0xFF8FC4A6, 0xFF39FF88, 0xFF00E5FF, 0xFFFF4D6D, 0xFFFFE14D, 0xFF02150A, 0xFF031208}, {0xFFEFFBF3, 0xFFDFF5E8, 0xFFFFFFFF, 0xFFE6F8ED, 0xFFBFE8CF, 0xFF06281A, 0xFF3E6650, 0xFF4A755E, 0xFF047857, 0xFF0369A1, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Neon
+            { {0xFF171410, 0xFF1F1A15, 0xFF28221B, 0xFF332B22, 0xFF4A3F31, 0xFFFAF5EC, 0xFFC9BBA6, 0xFFAE9E86, 0xFFE8B34B, 0xFFC97B4A, 0xFFFF7A6B, 0xFFE8B34B, 0xFF211806, 0xFF1A1611}, {0xFFFAF6EE, 0xFFF1E9DA, 0xFFFFFDF8, 0xFFF5EEDF, 0xFFE2D5BE, 0xFF2A2118, 0xFF6B5B47, 0xFF77664F, 0xFF92400E, 0xFF9A3412, 0xFFB91C1C, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFDF8} }, // Paper
+    };
+    public static int clampUiStyle(int s) {
+        return Math.max(0, Math.min(UI_NAMES.length - 1, s));
+    }
+    public static int[] uiPalette(int style, boolean dark) {
+        return UI_PALETTES[clampUiStyle(style)][dark ? 0 : 1];
+    }
+    /** WCAG contrast ratio between two ARGB colours. */
+    public static double contrastRatio(int a, int b) {
+        double la = relLuminance(a), lb = relLuminance(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+    public static double relLuminance(int c) {
+        double r = lin((c >> 16) & 0xFF), g = lin((c >> 8) & 0xFF), b = lin(c & 0xFF);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    private static double lin(int v) {
+        double x = v / 255.0;
+        return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    }
+    /** Readable text colour on a custom accent (black or white, best ratio). */
+    public static int onAccentFor(int accent) {
+        return contrastRatio(0xFF000000, accent) >= contrastRatio(0xFFFFFFFF, accent)
+                ? 0xFF000000 : 0xFFFFFFFF;
+    }
+    // Accent swatches (name, colour) + custom via HSV sliders in the app.
+    public static final String[] ACCENT_NAMES = {"Style default", "Mint", "Blue",
+            "Violet", "Pink", "Orange", "Amber", "Teal", "Red", "White"};
+    public static final int[] ACCENT_SWATCHES = {0, 0xFF2EE6A8, 0xFF5EA8FF,
+            0xFFA78BFA, 0xFFFF7AB0, 0xFFFF9E57, 0xFFFFC24E, 0xFF2DD4BF,
+            0xFFFF6B7A, 0xFFE8E8EC};
+    public static int hsvToArgb(float h, float s, float v) {
+        float c = v * s, x = c * (1 - Math.abs((h / 60f) % 2 - 1)), m = v - c;
+        float r, g, b;
+        if (h < 60) { r = c; g = x; b = 0; }
+        else if (h < 120) { r = x; g = c; b = 0; }
+        else if (h < 180) { r = 0; g = c; b = x; }
+        else if (h < 240) { r = 0; g = x; b = c; }
+        else if (h < 300) { r = x; g = 0; b = c; }
+        else { r = c; g = 0; b = x; }
+        return 0xFF000000 | (Math.round((r + m) * 255) << 16)
+                | (Math.round((g + m) * 255) << 8) | Math.round((b + m) * 255);
+    }
+
     /** Blend two ARGB colours; t clamped. Effects (colour) never overshoot. */
     public static int blendArgb(int a, int b, float t) {
         t = Math.max(0f, Math.min(1f, t));
@@ -824,23 +994,13 @@ public final class Logic {
         while (out.size() > Math.max(1, cap)) out.remove(out.size() - 1);
         return out;
     }
-    /** WCAG contrast ratio between two ARGB colours (alpha ignored). */
-    public static double contrastRatio(int a, int b) {
-        double la = luminance(a), lb = luminance(b);
-        double hi = Math.max(la, lb), lo = Math.min(la, lb);
-        return (hi + 0.05) / (lo + 0.05);
-    }
-    private static double luminance(int c) {
-        double r = channel((c >> 16) & 0xFF), g = channel((c >> 8) & 0xFF),
-               b = channel(c & 0xFF);
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    }
-    private static double channel(int v) {
-        double x = v / 255.0;
-        return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
-    }
     public static final String CHANGELOG =
-            "v1.8.1 — Animation styles: 12 visibly different motions "
+            "v1.9.0 — UI design styles: 12 distinct looks (Aegis, Midnight, "
+            + "Emerald, Violet, Ocean, Sunset, Rose, Mono, Glass, Solid, "
+            + "Neon, Paper) with live preview, accent colour picker + custom "
+            + "HSV, corner radius, glass opacity, font size, density, "
+            + "background drift speed, press effect, haptic strength.\n\n"
+            + "v1.8.1 — Animation styles: 12 visibly different motions "
             + "(Smooth, Spring, Bouncy, Elastic, Fade, Slide, Scale, Rise, "
             + "Flip, Blur fade, Minimal, Off) with live preview, speed "
             + "control and stagger toggle, applied everywhere.\n\n"

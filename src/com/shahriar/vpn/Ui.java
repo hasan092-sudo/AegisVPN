@@ -33,24 +33,42 @@ public final class Ui {
     public static int BG, BG2, CARD, CARD2, STROKE, TEXT, MUTED, FAINT,
             ACCENT, ACCENT2, DANGER, AMBER, ON_ACCENT, NAV_BG;
 
+    public static float radiusFactor = 1f;
+    public static float fontScale = 1f;
+    public static float densityFactor = 1f;
+    public static int cardAlpha = 255;
+
     public static void init(Context ctx) {
-        int theme = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
-                .getInt("theme", 0); // 0 system, 1 dark, 2 light
+        android.content.SharedPreferences prefs = ctx.getSharedPreferences(
+                "shahriar_vpn", Context.MODE_PRIVATE);
+        int theme = prefs.getInt("theme", 0); // 0 system, 1 dark, 2 light
         boolean sysDark = (ctx.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         dark = theme == 1 || (theme == 0 && sysDark) || theme == 0 && !sysDark && false;
         if (theme == 0) dark = true; // premium dark is the brand default
-        if (dark) {
-            BG = 0xFF07090F; BG2 = 0xFF0B0E16; CARD = 0xFF10141F; CARD2 = 0xFF171C2A;
-            STROKE = 0xFF232A3D; TEXT = 0xFFF4F6FA; MUTED = 0xFFA3ABC0; FAINT = 0xFF8E97AF;
-            ACCENT = 0xFF2EE6A8; ACCENT2 = 0xFF8B7CFF; DANGER = 0xFFFF6473;
-            AMBER = 0xFFF2B84B; ON_ACCENT = 0xFF04120C; NAV_BG = 0xF20D1019;
-        } else {
-            BG = 0xFFF5F6F9; BG2 = 0xFFECEEF4; CARD = 0xFFFFFFFF; CARD2 = 0xFFEFF1F7;
-            STROKE = 0xFFDCE1EC; TEXT = 0xFF10131C; MUTED = 0xFF576176; FAINT = 0xFF626C82;
-            ACCENT = 0xFF047857; ACCENT2 = 0xFF6D5DF6; DANGER = 0xFFC22E44;
-            AMBER = 0xFF8F620E; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xF2FFFFFF;
+        int style = Logic.clampUiStyle(prefs.getInt("ui_style", 0));
+        int[] pal = Logic.uiPalette(style, dark);
+        BG = pal[0]; BG2 = pal[1]; CARD = pal[2]; CARD2 = pal[3]; STROKE = pal[4];
+        TEXT = pal[5]; MUTED = pal[6]; FAINT = pal[7]; ACCENT = pal[8];
+        ACCENT2 = pal[9]; DANGER = pal[10]; AMBER = pal[11]; ON_ACCENT = pal[12];
+        NAV_BG = (0xF2 << 24) | (pal[13] & 0xFFFFFF);
+        int accent = prefs.getInt("accent_custom", 0);
+        if (accent != 0) {
+            ACCENT = accent;
+            ON_ACCENT = Logic.onAccentFor(accent);
         }
+        float[] cornerFactors = {0.35f, 1f, 1.55f, 2.3f};
+        int corner = Math.max(0, Math.min(3, prefs.getInt("corner_radius", 1)));
+        radiusFactor = Logic.UI_RADIUS[style] * cornerFactors[corner];
+        int glass = prefs.getInt("glass_opacity", -1);
+        cardAlpha = glass < 0 ? Logic.UI_CARD_ALPHA[style]
+                : Math.max(60, Math.min(255, glass));
+        float[] fontFactors = {0.9f, 1f, 1.12f, 1.25f};
+        fontScale = fontFactors[Math.max(0, Math.min(3, prefs.getInt("font_scale", 1)))];
+        densityFactor = prefs.getInt("density", 0) == 1 ? 0.88f : 1f;
+    }
+    static int withAlpha(int color, int alpha) {
+        return (alpha << 24) | (color & 0xFFFFFF);
     }
 
     public static Typeface medium() { return Typeface.create("sans-serif-medium", Typeface.NORMAL); }
@@ -170,7 +188,11 @@ public final class Ui {
     /** Press feedback in the chosen style: each style presses differently. */
     public static void pressFeedback(View v) {
         Context c = v.getContext();
-        int style = effectiveStyle(c);
+        int press = c.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
+                .getInt("press_effect", 0); // 0 follow style, 1 none, 2 scale, 3 fade
+        if (press == 1) return;
+        int style = press == 2 ? Logic.ANIM_SCALE
+                : press == 3 ? Logic.ANIM_FADE : effectiveStyle(c);
         if (style == Logic.ANIM_OFF || style == Logic.ANIM_MINIMAL) return;
         v.animate().cancel();
         float density = v.getResources().getDisplayMetrics().density;
@@ -223,7 +245,7 @@ public final class Ui {
         float d = v.getResources().getDisplayMetrics().density;
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(0xFFFFFFFF);
-        mask.setCornerRadius(radiusDp * d);
+        mask.setCornerRadius(radiusDp * radiusFactor * d);
         int ripple = Color.argb(dark ? 42 : 34, Color.red(ACCENT2),
                 Color.green(ACCENT2), Color.blue(ACCENT2));
         v.setForeground(new RippleDrawable(
@@ -250,7 +272,7 @@ public final class Ui {
     public static GradientDrawable rounded(Context c, int color, int radiusDp) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(radiusDp * c.getResources().getDisplayMetrics().density);
+        g.setCornerRadius(radiusDp * radiusFactor * c.getResources().getDisplayMetrics().density);
         return g;
     }
 
@@ -258,7 +280,7 @@ public final class Ui {
         float d = c.getResources().getDisplayMetrics().density;
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
-        g.setCornerRadius(radiusDp * d);
+        g.setCornerRadius(radiusDp * radiusFactor * d);
         g.setStroke(Math.max(1, (int) d), STROKE);
         return g;
     }
@@ -266,8 +288,8 @@ public final class Ui {
     public static GradientDrawable glassCard(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
         GradientDrawable g = new GradientDrawable();
-        g.setColor(CARD);
-        g.setCornerRadius(18 * d);
+        g.setColor(withAlpha(CARD, cardAlpha));
+        g.setCornerRadius(18 * radiusFactor * d);
         g.setStroke(Math.max(1, (int) d), STROKE);
         return g;
     }
@@ -275,7 +297,7 @@ public final class Ui {
     public static GradientDrawable gradientPill(Context c, int c1, int c2, int radiusDp) {
         GradientDrawable g = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT, new int[]{c1, c2});
-        g.setCornerRadius(radiusDp * c.getResources().getDisplayMetrics().density);
+        g.setCornerRadius(radiusDp * radiusFactor * c.getResources().getDisplayMetrics().density);
         return g;
     }
 
@@ -309,7 +331,9 @@ public final class Ui {
         private final boolean still;
         public BgView(Context c) {
             super(c);
-            still = !animOn(c) || Logic.animDriftFactor(animStyle(c)) == 0f;
+            still = !animOn(c) || Logic.animDriftFactor(animStyle(c)) == 0f
+                    || c.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
+                            .getBoolean("battery_saver", false);
             band.setStyle(Paint.Style.STROKE);
             band.setStrokeCap(Paint.Cap.ROUND);
         }
@@ -346,7 +370,13 @@ public final class Ui {
             p.setStyle(Paint.Style.FILL);
             cv.drawRect(0, 0, w, h, p);
             p.setShader(null);
-            if (!still) phase += 0.008f * Logic.animDriftFactor(animStyle(getContext()));
+            if (!still) {
+                float[] driftFactors = {0.45f, 1f, 2.1f};
+                int ds = Math.max(0, Math.min(2, getContext().getSharedPreferences(
+                        "shahriar_vpn", Context.MODE_PRIVATE).getInt("drift_speed", 1)));
+                phase += 0.008f * Logic.animDriftFactor(animStyle(getContext()))
+                        * driftFactors[ds];
+            }
             float ax = (float) Math.sin(phase) * w * 0.08f;
             float ay = (float) Math.cos(phase * 0.8f) * h * 0.025f;
             glow(cv, w * 0.50f + ax, h * 0.02f + ay, w * 0.85f, ACCENT2, dark ? 16 : 8);

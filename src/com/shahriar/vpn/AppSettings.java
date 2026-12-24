@@ -11,10 +11,13 @@ import java.util.Set;
 public final class AppSettings {
     public static final String[] DNS_NAMES = {
             "Profile default", "Cloudflare (1.1.1.1)", "Google (8.8.8.8)",
-            "AdGuard — blocks ads/trackers (94.140.14.14)", "Quad9 (9.9.9.9)"};
+            "AdGuard — blocks ads/trackers (94.140.14.14)", "Quad9 (9.9.9.9)",
+            "Cloudflare — blocks malware (1.1.1.2)",
+            "AdGuard Family — ads + adult sites (94.140.14.15)"};
     public static final String[] DNS_VALUES = {
             "", "1.1.1.1, 1.0.0.1", "8.8.8.8, 8.8.4.4",
-            "94.140.14.14, 94.140.15.15", "9.9.9.9, 149.112.112.112"};
+            "94.140.14.14, 94.140.15.15", "9.9.9.9, 149.112.112.112",
+            "1.1.1.2, 1.0.0.2", "94.140.14.15, 94.140.15.16"};
 
     private final SharedPreferences prefs;
 
@@ -42,6 +45,30 @@ public final class AppSettings {
     public void setAnimSpeed(int s){prefs.edit().putInt("anim_speed",Math.max(0,Math.min(2,s))).apply();}
     public boolean animStagger(){return prefs.getBoolean("anim_stagger",true);}
     public void setAnimStagger(boolean b){prefs.edit().putBoolean("anim_stagger",b).apply();}
+    public int uiStyle(){return Logic.clampUiStyle(prefs.getInt("ui_style",0));}
+    public void setUiStyle(int s){prefs.edit().putInt("ui_style",Logic.clampUiStyle(s)).apply();}
+    public int accentCustom(){return prefs.getInt("accent_custom",0);}
+    public void setAccentCustom(int c){prefs.edit().putInt("accent_custom",c).apply();}
+    public int cornerRadius(){return Math.max(0,Math.min(3,prefs.getInt("corner_radius",1)));}
+    public void setCornerRadius(int v){prefs.edit().putInt("corner_radius",Math.max(0,Math.min(3,v))).apply();}
+    public int glassOpacity(){return prefs.getInt("glass_opacity",-1);}
+    public void setGlassOpacity(int v){prefs.edit().putInt("glass_opacity",v<0?-1:Math.max(60,Math.min(255,v))).apply();}
+    public int fontScale(){return Math.max(0,Math.min(3,prefs.getInt("font_scale",1)));}
+    public void setFontScale(int v){prefs.edit().putInt("font_scale",Math.max(0,Math.min(3,v))).apply();}
+    public int density(){return Math.max(0,Math.min(1,prefs.getInt("density",0)));}
+    public void setDensity(int v){prefs.edit().putInt("density",Math.max(0,Math.min(1,v))).apply();}
+    public int driftSpeed(){return Math.max(0,Math.min(2,prefs.getInt("drift_speed",1)));}
+    public void setDriftSpeed(int v){prefs.edit().putInt("drift_speed",Math.max(0,Math.min(2,v))).apply();}
+    public int pressEffect(){return Math.max(0,Math.min(3,prefs.getInt("press_effect",0)));}
+    public void setPressEffect(int v){prefs.edit().putInt("press_effect",Math.max(0,Math.min(3,v))).apply();}
+    public int hapticStrength(){return Math.max(0,Math.min(2,prefs.getInt("haptic_strength",1)));}
+    public void setHapticStrength(int v){prefs.edit().putInt("haptic_strength",Math.max(0,Math.min(2,v))).apply();}
+    public boolean batterySaver(){return prefs.getBoolean("battery_saver",false);}
+    public void setBatterySaver(boolean b){prefs.edit().putBoolean("battery_saver",b).apply();}
+    public boolean dataLimitPause(){return prefs.getBoolean("data_limit_pause",false);}
+    public void setDataLimitPause(boolean b){prefs.edit().putBoolean("data_limit_pause",b).apply();}
+    public Set<String> alwaysSsids(){return new HashSet<>(prefs.getStringSet("always_ssids",new HashSet<>()));}
+    public void setAlwaysSsids(Set<String> s){prefs.edit().putStringSet("always_ssids",new HashSet<>(s)).apply();}
     public boolean haptics(){return prefs.getBoolean("haptics",true);}
     public void setHaptics(boolean b){prefs.edit().putBoolean("haptics",b).apply();}
     public boolean screenshotProtect(){return prefs.getBoolean("screenshot_protect",false);}

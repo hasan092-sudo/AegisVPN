@@ -32,6 +32,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.SeekBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -71,8 +72,8 @@ import java.util.concurrent.Executors;
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
-    private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9;
-    public static final String VERSION = "1.8.1";
+    private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
+    public static final String VERSION = "1.9.0";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -227,7 +228,7 @@ public final class MainActivity extends Activity {
     }
 
     // ---------------- shell / navigation ----------------
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private int dp(int v) { return Math.round(v * Ui.densityFactor * getResources().getDisplayMetrics().density); }
 
     private void buildShell() {
         FrameLayout root = new FrameLayout(this);
@@ -349,7 +350,7 @@ public final class MainActivity extends Activity {
     // ---------------- shared components ----------------
     private TextView tv(String s, float sp, int color, boolean medium) {
         TextView t = new TextView(this);
-        t.setText(s); t.setTextSize(sp); t.setTextColor(color);
+        t.setText(s); t.setTextSize(sp * Ui.fontScale); t.setTextColor(color);
         t.setTypeface(medium ? Ui.medium() : Ui.regular());
         t.setLineSpacing(0, 1.12f);
         return t;
@@ -667,6 +668,7 @@ public final class MainActivity extends Activity {
         String ep = Logic.configValue(p.conf, "Endpoint");
         texts.addView(tv((p.country.isEmpty() ? "Unknown server" : p.country)
                 + (ep == null ? "" : "  •  " + ep)
+                + (p.tag == null || p.tag.isEmpty() ? "" : "  •  #" + p.tag)
                 + (p.favourite ? "  •  Favourite" : "")
                 + (p.inPool ? "" : "  •  not in auto pool"), 12.5f, Ui.MUTED, false));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -808,6 +810,8 @@ public final class MainActivity extends Activity {
         TextView cb = pillButton(r2, "From clipboard", false, v -> importClipboard());
         r2.removeView(cb); r2.addView(cb, weight(1f, 10));
         pillButton(importCard, "Scan QR with camera", false, v -> scanQrCamera());
+        pillButton(importCard, "Import ZIP of .conf files", false,
+                v -> pickFile("application/zip", REQ_ZIP));
         pillButton(importCard, "How to get a Proton free .conf?", false,
                 v -> protonGuide());
         return scroll;
@@ -825,9 +829,9 @@ public final class MainActivity extends Activity {
         guideCard.addView(tv("Config Guide", 17, Ui.TEXT, true));
         guideCard.addView(tv("Watch the videos inside the app (offline) and "
                 + "follow the 13 steps with working buttons.", 13.5f, Ui.MUTED, false));
-        pillButton(guideCard, "▶  Watch config video (1:25)", true,
+        pillButton(guideCard, "▶  Watch config video (1:29)", true,
                 v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
-        pillButton(guideCard, "▶  Watch app tour A–Z (1:27)", false,
+        pillButton(guideCard, "▶  Watch app tour A–Z (1:59)", false,
                 v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
         pillButton(guideCard, "Open step-by-step checklist", false, v -> showGuide());
 
@@ -910,6 +914,9 @@ public final class MainActivity extends Activity {
                 13.5f, Ui.MUTED, false));
         pillButton(logCard, "View connection history", false, v -> showLog());
         pillButton(logCard, "Share log (no private keys)", false, v -> shareText("Aegis VPN log", AppLog.read(this)));
+        pillButton(logCard, "Clear connection log", false, v -> {
+            AppLog.clear(this); toast("Connection log cleared"); refresh();
+        });
         return scroll;
     }
 
@@ -1013,6 +1020,26 @@ public final class MainActivity extends Activity {
             refreshWifiStatus();
         });
         pillButton(wifi, "Manage trusted networks", false, v -> manageTrusted());
+        pillButton(wifi, "Always protect current Wi-Fi", false, v -> {
+            String ssid = WifiMonitorService.currentSsid(this);
+            if (ssid == null) {
+                toast("Wi-Fi name not visible — connect to Wi-Fi and allow location");
+                return;
+            }
+            java.util.Set<String> s = settings.alwaysSsids();
+            s.add(ssid);
+            settings.setAlwaysSsids(s);
+            java.util.Set<String> t = settings.trustedSsids();
+            t.remove(ssid);
+            settings.setTrustedSsids(t);
+            WifiMonitorService.sync(this);
+            toast("Always protect: " + ssid + " — VPN auto-connects here");
+        });
+        pillButton(wifi, "Clear always-protect list ("
+                + settings.alwaysSsids().size() + ")", false, v -> {
+            settings.setAlwaysSsids(new HashSet<>());
+            toast("Always-protect list cleared");
+        });
         pillButton(wifi, "Clear trusted Wi-Fi list", false, v -> {
             settings.setTrustedSsids(new HashSet<>());
             toast("Trusted list cleared");
@@ -1075,7 +1102,21 @@ public final class MainActivity extends Activity {
                     settings.setDataAlertMb(val);
                     ((TextView) v).setText("Data-usage alert: " + (val > 0 ? val + " MB" : "off"));
                 }));
-        pillButton(more, "Pause VPN (5 / 15 / 30 min)", false, v -> pauseDialog());
+        pillButton(more, "Pause VPN (5 / 15 / 30 / 60 / custom)", false, v -> pauseDialog());
+        divider(more);
+        switchRow(more, Ui.IconView.GAUGE, "Auto-pause at data limit",
+                "When today's data passes the alert limit, pause 60 min",
+                settings.dataLimitPause(), on -> settings.setDataLimitPause(on));
+        divider(more);
+        switchRow(more, Ui.IconView.BOLT, "Battery saver mode",
+                "Stops background drift, slower refresh — VPN stays protected",
+                settings.batterySaver(), on -> {
+                    settings.setBatterySaver(on);
+                    toast("Battery saver " + (on ? "ON" : "OFF"));
+                    recreate();
+                });
+        pillButton(more, "Protocol & security — how Aegis protects you", false,
+                v -> protocolInfo());
 
         sectionTitle(root, "ACCOUNT & DEVICE");
         LinearLayout acct = card(root);
@@ -1098,11 +1139,70 @@ public final class MainActivity extends Activity {
         guideSet.addView(tv("Videos play inside the app, no internet needed. "
                 + "Every phone needs its own free config — never share a .conf.",
                 13.5f, Ui.MUTED, false));
-        pillButton(guideSet, "▶  Watch config video (1:25)", true,
+        pillButton(guideSet, "▶  Watch config video (1:29)", true,
                 v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
-        pillButton(guideSet, "▶  Watch app tour A–Z (1:27)", false,
+        pillButton(guideSet, "▶  Watch app tour A–Z (1:59)", false,
                 v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
         pillButton(guideSet, "Open step-by-step checklist", false, v -> showGuide());
+
+        sectionTitle(root, "APPEARANCE & MOTION");
+        LinearLayout look = card(root);
+        pillButton(look, "UI design style: " + Logic.UI_NAMES[settings.uiStyle()],
+                true, v -> showUiStyles());
+        pillButton(look, "Accent colour: " + accentLabel(), false,
+                v -> showAccentPicker());
+        pillButton(look, "Corner radius: "
+                + new String[]{"Sharp", "Default", "Round", "Pill"}[settings.cornerRadius()],
+                false, v -> choiceDialog("Corner radius",
+                        new String[]{"Sharp", "Default", "Round", "Pill"},
+                        settings.cornerRadius(),
+                        which -> { settings.setCornerRadius(which); recreate(); }));
+        pillButton(look, "Glass opacity: " + (settings.glassOpacity() < 0
+                ? "Style default" : Math.round(settings.glassOpacity() * 100f / 255f) + "%"),
+                false, v -> showGlassOpacity());
+        pillButton(look, "Font size: "
+                + new String[]{"Small", "Normal", "Large", "Extra large"}[settings.fontScale()],
+                false, v -> choiceDialog("Font size",
+                        new String[]{"Small", "Normal", "Large", "Extra large"},
+                        settings.fontScale(),
+                        which -> { settings.setFontScale(which); recreate(); }));
+        pillButton(look, "Density: "
+                + new String[]{"Comfortable", "Compact"}[settings.density()],
+                false, v -> choiceDialog("Density",
+                        new String[]{"Comfortable", "Compact"}, settings.density(),
+                        which -> { settings.setDensity(which); recreate(); }));
+        divider(look);
+        pillButton(look, "Animation style: "
+                + Logic.ANIM_NAMES[settings.animStyle()], false,
+                v -> showAnimationStyles());
+        pillButton(look, "Animation speed: "
+                + new String[]{"Slow", "Normal", "Fast"}[settings.animSpeed()],
+                false, v -> choiceDialog("Animation speed",
+                        new String[]{"Slow", "Normal", "Fast"}, settings.animSpeed(),
+                        which -> { settings.setAnimSpeed(which); selectTab(3); }));
+        pillButton(look, "Background drift: "
+                + new String[]{"Slow", "Normal", "Fast"}[settings.driftSpeed()],
+                false, v -> choiceDialog("Background drift speed",
+                        new String[]{"Slow", "Normal", "Fast"}, settings.driftSpeed(),
+                        which -> { settings.setDriftSpeed(which); recreate(); }));
+        pillButton(look, "Press effect: "
+                + new String[]{"Follow animation style", "None", "Scale", "Fade"}[settings.pressEffect()],
+                false, v -> choiceDialog("Press effect",
+                        new String[]{"Follow animation style", "None", "Scale", "Fade"},
+                        settings.pressEffect(),
+                        which -> { settings.setPressEffect(which); selectTab(3); }));
+        switchRow(look, Ui.IconView.BOLT, "Stagger cards",
+                "Cards enter one after another (where the style uses it)",
+                settings.animStagger(), on -> settings.setAnimStagger(on));
+        divider(look);
+        switchRow(look, Ui.IconView.BOLT, "Haptic feedback", "Small vibration on taps",
+                settings.haptics(), on -> settings.setHaptics(on));
+        pillButton(look, "Haptic strength: "
+                + new String[]{"Light", "Normal", "Strong"}[settings.hapticStrength()],
+                false, v -> choiceDialog("Haptic strength",
+                        new String[]{"Light", "Normal", "Strong"},
+                        settings.hapticStrength(),
+                        which -> { settings.setHapticStrength(which); haptic(v); selectTab(3); }));
 
         sectionTitle(root, "APP");
         LinearLayout app = card(root);
@@ -1143,31 +1243,11 @@ public final class MainActivity extends Activity {
                             d.dismiss();
                             recreate();
                         }).show());
-        pillButton(app, "Animation style: "
-                + Logic.ANIM_NAMES[settings.animStyle()], false,
-                v -> showAnimationStyles());
-        pillButton(app, "Animation speed: "
-                + new String[]{"Slow", "Normal", "Fast"}[settings.animSpeed()],
-                false, v -> {
-                    String[] speeds = {"Slow", "Normal", "Fast"};
-                    dialog().setTitle("Animation speed")
-                            .setSingleChoiceItems(speeds, settings.animSpeed(),
-                                    (d, which) -> {
-                                        settings.setAnimSpeed(which);
-                                        d.dismiss(); selectTab(3);
-                                    }).show();
-                });
-        divider(app);
-        switchRow(app, Ui.IconView.BOLT, "Stagger cards",
-                "Cards enter one after another (where the style uses it)",
-                settings.animStagger(), on -> settings.setAnimStagger(on));
         pillButton(app, "Android VPN settings — Always-on + Block", false, v -> {
             try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
             catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
         });
         divider(app);
-        switchRow(app, Ui.IconView.BOLT, "Haptic feedback", "Small vibration on taps",
-                settings.haptics(), on -> settings.setHaptics(on));
         divider(app);
         switchRow(app, Ui.IconView.LOCK, "Screenshot protection",
                 "Block screenshots/recording of this app (applies on restart)",
@@ -1176,6 +1256,8 @@ public final class MainActivity extends Activity {
         divider(app);
         pillButton(app, "App lock timeout: " + lockTimeoutLabel(), false, v -> lockTimeoutDialog((TextView) v));
         pillButton(app, "Export settings backup (no private keys)", false, v -> exportBackup());
+        pillButton(app, "Export encrypted backup (password)", false,
+                v -> exportEncryptedBackup());
         pillButton(app, "Import settings backup", false, v -> pickFile("application/json", REQ_BACKUP));
         pillButton(app, "Check for updates", false, v -> checkUpdate());
         pillButton(app, "Get your free config (guided setup)", false, v -> protonGuide());
@@ -1393,7 +1475,7 @@ public final class MainActivity extends Activity {
         int shown = 0;
         for (ProfileStore.Profile p : ordered) {
             if (sortMode == 1 && !p.favourite) continue;
-            if (!Logic.matchesSearch(p.name + " " + p.country, profileQuery)) continue;
+            if (!Logic.matchesSearch(p.name + " " + p.country + " " + p.tag, profileQuery)) continue;
             profileList.addView(profileChip(p, active != null && active.id.equals(p.id), true));
             shown++;
         }
@@ -1480,7 +1562,7 @@ public final class MainActivity extends Activity {
                             });
                         }
                     }
-                    Thread.sleep(1000);
+                    Thread.sleep(settings != null && settings.batterySaver() ? 3000 : 1000);
                 } catch (Exception ignored) { }
             }
         });
@@ -1605,7 +1687,9 @@ public final class MainActivity extends Activity {
 
     private void savePing(ProfileStore.Profile p, long ms) {
         if (ms >= 0) prefs.edit().putLong("ping_" + p.id, ms)
-                .putLong("ping_at_" + p.id, System.currentTimeMillis()).apply();
+                .putLong("ping_at_" + p.id, System.currentTimeMillis())
+                .putString("pinghist_" + p.id, Logic.appendPingHistory(
+                        prefs.getString("pinghist_" + p.id, ""), ms, 30)).apply();
     }
 
     private void pingAll() { pingList(store.list()); }
@@ -1736,6 +1820,7 @@ public final class MainActivity extends Activity {
         if (req == REQ_BACKUP) readText(uri, this::importBackup);
         else if (req == REQ_FILE) readText(uri, t -> importConf(t, displayName(uri)));
         else if (req == REQ_QR) decodeQr(uri);
+        else if (req == REQ_ZIP) importZip(uri);
     }
 
     /** Multiple choice: pick several .conf files in one go. */
@@ -2167,6 +2252,7 @@ public final class MainActivity extends Activity {
                 p.favourite ? "Remove favourite" : "Mark favourite",
                 p.inPool ? "Remove from auto pool" : "Add to auto pool",
                 "Move up", "Move down", "Rename / country", "Exclude apps from VPN",
+                "Only chosen apps use VPN", "Set tag / group", "Ping history",
                 "Export as QR code", "Copy config (private key!)", "Delete"};
         dialog().setTitle(p.name).setItems(items, (d, which) -> {
             if (which == 0) {
@@ -2183,9 +2269,12 @@ public final class MainActivity extends Activity {
                 toast(p.name + (p.inPool ? " in auto pool" : " out of auto pool")); refresh(); }
             else if (which == 4 || which == 5) moveProfile(p, which == 4 ? -1 : 1);
             else if (which == 6) renameDialog(p);
-            else if (which == 7) splitTunnelDialog(p);
-            else if (which == 8) exportQr(p);
-            else if (which == 9) copyConfig(p);
+            else if (which == 7) splitTunnelDialog(p, false);
+            else if (which == 8) splitTunnelDialog(p, true);
+            else if (which == 9) tagDialog(p);
+            else if (which == 10) pingHistoryDialog(p);
+            else if (which == 11) exportQr(p);
+            else if (which == 12) copyConfig(p);
             else dialog().setTitle("Delete profile?")
                     .setMessage(p.name + " profile will be deleted.")
                     .setPositiveButton("Delete", (dd, w) -> {
@@ -2268,7 +2357,7 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Cancel", null).show();
     }
 
-    private void splitTunnelDialog(ProfileStore.Profile p) {
+    private void splitTunnelDialog(ProfileStore.Profile p, boolean inverse) {
         toast("Loading app list…");
         Executors.newSingleThreadExecutor().execute(() -> {
             PackageManager pm = getPackageManager();
@@ -2289,22 +2378,27 @@ public final class MainActivity extends Activity {
             List<String> sNames = new ArrayList<>(), sPkgs = new ArrayList<>();
             for (int i : order) { sNames.add(names.get(i)); sPkgs.add(pkgs.get(i)); }
             names.clear(); names.addAll(sNames); pkgs.clear(); pkgs.addAll(sPkgs);
-            List<String> excluded = Logic.excludedApps(p.conf);
+            List<String> excluded = inverse ? Logic.includedApps(p.conf)
+                    : Logic.excludedApps(p.conf);
             boolean[] checked = new boolean[pkgs.size()];
             for (int i = 0; i < pkgs.size(); i++) checked[i] = excluded.contains(pkgs.get(i));
-            ui.post(() -> dialog().setTitle("Apps that bypass the VPN")
+            ui.post(() -> dialog().setTitle(inverse ? "Only these apps use the VPN"
+                            : "Apps that bypass the VPN")
                     .setMultiChoiceItems(names.toArray(new String[0]), checked,
                             (d, which, isChecked) -> checked[which] = isChecked)
                     .setPositiveButton("Save", (d, w) -> {
                         List<String> sel = new ArrayList<>();
                         for (int i = 0; i < pkgs.size(); i++)
                             if (checked[i]) sel.add(pkgs.get(i));
-                        p.conf = Logic.withExcludedApps(p.conf, sel);
+                        p.conf = inverse ? Logic.withIncludedApps(p.conf, sel)
+                                : Logic.withExcludedApps(p.conf, sel);
                         try {
                             Config.parse(new ByteArrayInputStream(
                                     p.conf.getBytes(StandardCharsets.UTF_8)));
                             store.save(p);
-                            toast(sel.size() + " apps excluded from VPN. "
+                            toast(sel.size() + (inverse
+                                    ? " apps will use the VPN, others bypass. "
+                                    : " apps excluded from VPN. ")
                                     + "Applies from the next connection.");
                         } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
                         refresh();
@@ -2377,9 +2471,9 @@ public final class MainActivity extends Activity {
 
         sectionTitle(root, "WATCH — INSIDE THE APP, OFFLINE");
         LinearLayout vids = card(root);
-        pillButton(vids, "▶  Config video — get your free config (1:25)", true,
+        pillButton(vids, "▶  Config video — get your free config (1:29)", true,
                 v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
-        pillButton(vids, "▶  App tour A–Z — open to close (1:27)", false,
+        pillButton(vids, "▶  App tour A–Z — open to close (1:59)", false,
                 v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
         TextView vnote = tv("Videos live inside the app — they play with no "
                 + "internet and no other app.", 12.5f, Ui.FAINT, false);
@@ -2796,8 +2890,20 @@ public final class MainActivity extends Activity {
 
     // ---------------- v1.3 additions ----------------
     private void haptic(View v) {
-        if (settings != null && settings.haptics())
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        if (settings == null || !settings.haptics()) return;
+        int strength = settings.hapticStrength(); // 0 light, 1 normal, 2 strong
+        if (strength == 2) {
+            android.os.Vibrator vib = (android.os.Vibrator)
+                    getSystemService(VIBRATOR_SERVICE);
+            if (vib != null && vib.hasVibrator()) {
+                vib.vibrate(android.os.VibrationEffect.createOneShot(28,
+                        android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                return;
+            }
+        }
+        v.performHapticFeedback(strength == 0
+                ? android.view.HapticFeedbackConstants.CLOCK_TICK
+                : android.view.HapticFeedbackConstants.KEYBOARD_TAP);
     }
     private void moveProfile(ProfileStore.Profile p, int dir) {
         List<ProfileStore.Profile> all = store.list();
@@ -2815,8 +2921,18 @@ public final class MainActivity extends Activity {
     private void pauseDialog() {
         dialog().setTitle("Pause VPN")
             .setMessage("While paused your real IP is visible and Kill Switch does NOT block traffic. VPN resumes automatically.")
-            .setItems(new String[]{"Pause 5 minutes","Pause 15 minutes","Pause 30 minutes"}, (d, w) -> {
-                int mins = w == 0 ? 5 : w == 1 ? 15 : 30;
+            .setItems(new String[]{"Pause 5 minutes","Pause 15 minutes",
+                    "Pause 30 minutes","Pause 60 minutes","Custom minutes…"}, (d, w) -> {
+                if (w == 4) {
+                    numberDialog("Pause for how many minutes? (1-1440)", 45, val -> {
+                        int mins = Math.max(1, Math.min(1440, val));
+                        ctl.pauseTimed(mins);
+                        toast("VPN paused " + mins + " min — real IP visible while paused");
+                        ui.postDelayed(this::refresh, 600);
+                    });
+                    return;
+                }
+                int mins = w == 0 ? 5 : w == 1 ? 15 : w == 2 ? 30 : 60;
                 ctl.pauseTimed(mins);
                 toast("VPN paused " + mins + " min — real IP visible while paused");
                 ui.postDelayed(this::refresh, 600);
@@ -2916,6 +3032,17 @@ public final class MainActivity extends Activity {
             + ",\"anim_style\":" + settings.animStyle()
             + ",\"anim_speed\":" + settings.animSpeed()
             + ",\"anim_stagger\":" + settings.animStagger()
+            + ",\"ui_style\":" + settings.uiStyle()
+            + ",\"accent_custom\":" + settings.accentCustom()
+            + ",\"corner_radius\":" + settings.cornerRadius()
+            + ",\"glass_opacity\":" + settings.glassOpacity()
+            + ",\"font_scale\":" + settings.fontScale()
+            + ",\"density\":" + settings.density()
+            + ",\"drift_speed\":" + settings.driftSpeed()
+            + ",\"press_effect\":" + settings.pressEffect()
+            + ",\"haptic_strength\":" + settings.hapticStrength()
+            + ",\"battery_saver\":" + settings.batterySaver()
+            + ",\"data_limit_pause\":" + settings.dataLimitPause()
             + ",\"killswitch\":" + ctl.isKillSwitchOn() + "}";
     }
     private void exportBackup() {
@@ -2923,6 +3050,25 @@ public final class MainActivity extends Activity {
         toast("Settings backup ready to share/save — contains no private keys or profiles");
     }
     private void importBackup(String json) {
+        if (json != null && json.trim().startsWith("AEGIS-ENC-1")) {
+            EditText in = styledInput("Backup password", "");
+            in.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            LinearLayout box = dialogBox(); box.addView(in);
+            dialog().setTitle("Encrypted backup").setView(box)
+                    .setPositiveButton("Decrypt & import", (d, w) -> {
+                        String pw = in.getText().toString();
+                        Executors.newSingleThreadExecutor().execute(() -> {
+                            try {
+                                String plain = Logic.decryptBackup(json, pw);
+                                ui.post(() -> importBackup(plain));
+                            } catch (Exception e) {
+                                ui.post(() -> toast("Decrypt failed — wrong password?"));
+                            }
+                        });
+                    }).setNegativeButton("Cancel", null).show();
+            return;
+        }
         try {
             org.json.JSONObject o = new org.json.JSONObject(json);
             String appTag = o.optString("app");
@@ -2943,11 +3089,283 @@ public final class MainActivity extends Activity {
             settings.setAnimStyle(o.optInt("anim_style", Logic.ANIM_SMOOTH));
             settings.setAnimSpeed(o.optInt("anim_speed", 1));
             settings.setAnimStagger(o.optBoolean("anim_stagger", true));
+            settings.setUiStyle(o.optInt("ui_style", 0));
+            settings.setAccentCustom(o.optInt("accent_custom", 0));
+            settings.setCornerRadius(o.optInt("corner_radius", 1));
+            settings.setGlassOpacity(o.optInt("glass_opacity", -1));
+            settings.setFontScale(o.optInt("font_scale", 1));
+            settings.setDensity(o.optInt("density", 0));
+            settings.setDriftSpeed(o.optInt("drift_speed", 1));
+            settings.setPressEffect(o.optInt("press_effect", 0));
+            settings.setHapticStrength(o.optInt("haptic_strength", 1));
+            settings.setBatterySaver(o.optBoolean("battery_saver", false));
+            settings.setDataLimitPause(o.optBoolean("data_limit_pause", false));
             WifiMonitorService.sync(this);
             AppLog.log(this, "Settings backup imported");
             toast("Settings imported — profiles untouched. Reconnect to apply.");
             selectTab(3);
         } catch (Exception e) { toast("Import failed: " + e.getMessage()); }
+    }
+
+    private interface ChoiceCb { void onChoice(int which); }
+    private void choiceDialog(String title, String[] items, int current, ChoiceCb cb) {
+        AlertDialog d = dialog().setTitle(title)
+                .setSingleChoiceItems(items, current, (dd, which) -> {
+                    dd.dismiss(); cb.onChoice(which);
+                }).create();
+        d.show();
+        if (d.getWindow() != null)
+            Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
+    }
+    private String accentLabel() {
+        int c = settings.accentCustom();
+        if (c == 0) return "Style default";
+        for (int i = 1; i < Logic.ACCENT_SWATCHES.length; i++)
+            if (Logic.ACCENT_SWATCHES[i] == c) return Logic.ACCENT_NAMES[i];
+        return String.format("#%06X", c & 0xFFFFFF);
+    }
+
+    /** UI design style picker: tap a style, preview repaints instantly in
+     *  that palette/surface; Done applies it everywhere. */
+    private void showUiStyles() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(12));
+        scroll.addView(box);
+        // Live preview mini-screen painted from the chosen palette
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView pvTitle = tv("Aegis VPN", 18, Ui.TEXT, true);
+        TextView pvSub = tv("Connected · Singapore · 42 ms", 13, Ui.MUTED, false);
+        TextView pvBtn = tv("Pause VPN", 15, Ui.ON_ACCENT, true);
+        pvBtn.setGravity(Gravity.CENTER);
+        pvBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.setMargins(0, dp(12), 0, 0);
+        TextView pvCard = tv("Kill Switch on · All-day mode", 13.5f, Ui.TEXT, false);
+        pvCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.setMargins(0, dp(10), 0, 0);
+        preview.addView(pvTitle); preview.addView(pvSub);
+        preview.addView(pvBtn, blp); preview.addView(pvCard, clp);
+        box.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+        Runnable paintPreview = () -> {
+            int st = settings.uiStyle();
+            int[] pal = Logic.uiPalette(st, Ui.dark);
+            float r = 18f * Logic.UI_RADIUS[st];
+            android.graphics.drawable.GradientDrawable bg =
+                    new android.graphics.drawable.GradientDrawable();
+            bg.setColor(pal[0]); bg.setCornerRadius(r * getResources()
+                    .getDisplayMetrics().density);
+            bg.setStroke(Math.max(1, dp(1)), pal[4]);
+            preview.setBackground(bg);
+            pvTitle.setTextColor(pal[5]); pvSub.setTextColor(pal[6]);
+            int accent = settings.accentCustom() != 0
+                    ? settings.accentCustom() : pal[8];
+            android.graphics.drawable.GradientDrawable btn =
+                    new android.graphics.drawable.GradientDrawable();
+            btn.setColor(accent);
+            btn.setCornerRadius(14f * Logic.UI_RADIUS[st]
+                    * getResources().getDisplayMetrics().density);
+            pvBtn.setBackground(btn);
+            pvBtn.setTextColor(Logic.onAccentFor(accent));
+            android.graphics.drawable.GradientDrawable cardBg =
+                    new android.graphics.drawable.GradientDrawable();
+            cardBg.setColor(Ui.withAlpha(pal[2], Logic.UI_CARD_ALPHA[st]));
+            cardBg.setCornerRadius(r * getResources().getDisplayMetrics().density);
+            cardBg.setStroke(Math.max(1, dp(1)), pal[4]);
+            pvCard.setBackground(cardBg);
+            pvCard.setTextColor(pal[5]);
+            if (Ui.animOn(this))
+                Ui.animateEnter(preview, Logic.MOTION_ENTER_MS, 0, 1);
+        };
+        TextView[] rows = new TextView[Logic.UI_NAMES.length];
+        for (int i = 0; i < Logic.UI_NAMES.length; i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setClickable(true);
+            row.setMinimumHeight(dp(56));
+            Ui.addRipple(row, 14);
+            // palette swatches: bg, card, accent, accent2
+            int[] pal = Logic.uiPalette(idx, Ui.dark);
+            for (int sw : new int[]{pal[0], pal[2], pal[8], pal[9]}) {
+                View dot = new View(this);
+                android.graphics.drawable.GradientDrawable g =
+                        new android.graphics.drawable.GradientDrawable();
+                g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                g.setColor(sw);
+                g.setStroke(Math.max(1, dp(1)), Ui.STROKE);
+                dot.setBackground(g);
+                LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(22), dp(22));
+                dl.setMargins(0, 0, dp(5), 0);
+                row.addView(dot, dl);
+            }
+            TextView label = tv("", 15, Ui.TEXT, true);
+            label.setPadding(dp(8), 0, 0, 0);
+            row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+            rows[i] = label;
+            row.setOnClickListener(v -> {
+                haptic(v);
+                settings.setUiStyle(idx);
+                for (int j = 0; j < rows.length; j++) {
+                    boolean sel = j == idx;
+                    rows[j].setText((sel ? "●  " : "○  ") + Logic.UI_NAMES[j]
+                            + "\n     " + Logic.UI_DESCS[j]);
+                    rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
+                    ((View) rows[j].getParent()).setBackground(sel
+                            ? Ui.outlined(this, Ui.CARD2, 14) : null);
+                }
+                paintPreview.run();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, dp(6), 0, 0);
+            box.addView(row, lp);
+        }
+        int cur = settings.uiStyle();
+        for (int j = 0; j < rows.length; j++) {
+            boolean sel = j == cur;
+            rows[j].setText((sel ? "●  " : "○  ") + Logic.UI_NAMES[j]
+                    + "\n     " + Logic.UI_DESCS[j]);
+            rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
+            ((View) rows[j].getParent()).setBackground(sel
+                    ? Ui.outlined(this, Ui.CARD2, 14) : null);
+        }
+        AlertDialog d = dialog().setTitle("UI design style").setView(scroll)
+                .setPositiveButton("Apply everywhere", (dd, w) -> recreate())
+                .setNegativeButton("Cancel", null).create();
+        d.show();
+        if (d.getWindow() != null)
+            Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
+        paintPreview.run();
+    }
+
+    /** Accent colour: preset swatches + custom HSV sliders, live preview. */
+    private void showAccentPicker() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(8));
+        TextView previewBtn = tv("Connect — preview", 15, Ui.ON_ACCENT, true);
+        previewBtn.setGravity(Gravity.CENTER);
+        previewBtn.setPadding(dp(12), dp(13), dp(12), dp(13));
+        box.addView(previewBtn, new LinearLayout.LayoutParams(-1, -2));
+        Runnable paint = () -> {
+            int accent = settings.accentCustom() != 0 ? settings.accentCustom()
+                    : Logic.uiPalette(settings.uiStyle(), Ui.dark)[8];
+            previewBtn.setBackground(Ui.rounded(this, accent, 14));
+            previewBtn.setTextColor(Logic.onAccentFor(accent));
+            previewBtn.setText("Connect — " + accentLabel());
+            if (Ui.animOn(this))
+                Ui.animateEnter(previewBtn, Logic.MOTION_MICRO_MS, 0, 1);
+        };
+        LinearLayout swRow = new LinearLayout(this);
+        swRow.setOrientation(LinearLayout.HORIZONTAL);
+        swRow.setGravity(Gravity.CENTER);
+        for (int i = 0; i < Logic.ACCENT_SWATCHES.length; i++) {
+            final int idx = i;
+            View dot = new View(this);
+            android.graphics.drawable.GradientDrawable g =
+                    new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            g.setColor(idx == 0 ? Logic.uiPalette(settings.uiStyle(), Ui.dark)[8]
+                    : Logic.ACCENT_SWATCHES[idx]);
+            g.setStroke(Math.max(1, dp(1)), Ui.STROKE);
+            dot.setBackground(g);
+            dot.setContentDescription(Logic.ACCENT_NAMES[idx]);
+            dot.setClickable(true);
+            dot.setOnClickListener(v -> {
+                haptic(v);
+                settings.setAccentCustom(Logic.ACCENT_SWATCHES[idx]);
+                paint.run();
+            });
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(34), dp(34));
+            dl.setMargins(dp(3), dp(12), dp(3), dp(4));
+            swRow.addView(dot, dl);
+        }
+        box.addView(swRow);
+        box.addView(tv("Custom colour — hue / saturation / brightness",
+                13, Ui.MUTED, false));
+        float[] hsv = {160f, 0.75f, 0.9f};
+        String[] labels = {"Hue", "Saturation", "Brightness"};
+        int[] maxes = {360, 100, 100};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView lab = tv(labels[i], 13, Ui.FAINT, true);
+            box.addView(lab);
+            SeekBar bar = new SeekBar(this);
+            bar.setMax(maxes[i]);
+            bar.setProgress(idx == 0 ? 160 : idx == 1 ? 75 : 90);
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                    if (!user) return;
+                    hsv[idx] = idx == 0 ? p : p / 100f;
+                    settings.setAccentCustom(Logic.hsvToArgb(hsv[0], hsv[1], hsv[2]));
+                    paint.run();
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) { }
+                @Override public void onStopTrackingTouch(SeekBar sb) { }
+            });
+            box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        }
+        AlertDialog d = dialog().setTitle("Accent colour").setView(box)
+                .setPositiveButton("Apply everywhere", (dd, w) -> recreate())
+                .setNegativeButton("Cancel", null).create();
+        d.show();
+        if (d.getWindow() != null)
+            Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
+        paint.run();
+    }
+
+    private void showGlassOpacity() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(8));
+        TextView sample = tv("Glass card sample — text stays readable",
+                14.5f, Ui.TEXT, true);
+        sample.setPadding(dp(14), dp(16), dp(14), dp(16));
+        box.addView(sample, new LinearLayout.LayoutParams(-1, -2));
+        TextView lab = tv("", 13, Ui.MUTED, false);
+        box.addView(lab);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(195);
+        int cur = settings.glassOpacity() < 0
+                ? Logic.UI_CARD_ALPHA[settings.uiStyle()] : settings.glassOpacity();
+        bar.setProgress(cur - 60);
+        Runnable paint = () -> {
+            int alpha = settings.glassOpacity() < 0
+                    ? Logic.UI_CARD_ALPHA[settings.uiStyle()]
+                    : settings.glassOpacity();
+            android.graphics.drawable.GradientDrawable g =
+                    new android.graphics.drawable.GradientDrawable();
+            g.setColor(Ui.withAlpha(Ui.CARD, alpha));
+            g.setCornerRadius(16f * Ui.radiusFactor
+                    * getResources().getDisplayMetrics().density);
+            g.setStroke(Math.max(1, dp(1)), Ui.STROKE);
+            sample.setBackground(g);
+            lab.setText("Opacity " + Math.round(alpha * 100f / 255f) + "%");
+        };
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                if (!user) return;
+                settings.setGlassOpacity(60 + p);
+                paint.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { }
+            @Override public void onStopTrackingTouch(SeekBar sb) { }
+        });
+        box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog d = dialog().setTitle("Glass opacity").setView(box)
+                .setPositiveButton("Apply everywhere", (dd, w) -> recreate())
+                .setNeutralButton("Style default", (dd, w) -> {
+                    settings.setGlassOpacity(-1); recreate();
+                })
+                .setNegativeButton("Cancel", null).create();
+        d.show();
+        paint.run();
     }
 
     /** Animation style picker: every style moves differently — tap one and
@@ -3043,6 +3461,142 @@ public final class MainActivity extends Activity {
                     Logic.MOTION_PAGE_MS, 0, 1);
         replay.run();
     }
+    private void importZip(Uri uri) {
+        toast("Reading ZIP…");
+        Executors.newSingleThreadExecutor().execute(() -> {
+            List<String[]> items = new ArrayList<>();
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(in)) {
+                java.util.zip.ZipEntry e;
+                int count = 0;
+                while ((e = zip.getNextEntry()) != null && count < 50) {
+                    if (!Logic.zipEntryIsConf(e.getName())) continue;
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n, total = 0;
+                    while ((n = zip.read(buf)) > 0) {
+                        total += n;
+                        if (total > 262144) throw new Exception("config too large");
+                        bos.write(buf, 0, n);
+                    }
+                    String name = e.getName();
+                    name = name.substring(name.lastIndexOf('/') + 1);
+                    items.add(new String[]{name,
+                            bos.toString(StandardCharsets.UTF_8.name()), null});
+                    count++;
+                }
+            } catch (Exception ex) {
+                ui.post(() -> toast("ZIP import failed: " + ex.getMessage()));
+                return;
+            }
+            if (items.isEmpty()) {
+                ui.post(() -> toast("No .conf files found in that ZIP"));
+                return;
+            }
+            ui.post(() -> multiImportPreview(items));
+        });
+    }
+
+    private void tagDialog(ProfileStore.Profile p) {
+        EditText in = styledInput("Tag / group, e.g. Work, Fast, Family", p.tag);
+        LinearLayout box = dialogBox(); box.addView(in);
+        dialog().setTitle("Tag for " + p.name).setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    p.tag = in.getText().toString().trim();
+                    try { store.save(p); } catch (Exception e) { toast(e.getMessage()); }
+                    toast(p.tag.isEmpty() ? "Tag cleared" : "Tagged #" + p.tag
+                            + " — search the tag to filter");
+                    refresh();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void pingHistoryDialog(ProfileStore.Profile p) {
+        long[] hist = Logic.parsePingHistory(prefs.getString("pinghist_" + p.id, ""));
+        LinearLayout box = dialogBox();
+        if (hist.length == 0) {
+            box.addView(tv("No ping history yet — tap Ping all or ping this "
+                    + "server and the graph will build up here.", 14, Ui.MUTED, false));
+        } else {
+            Ui.GraphView g = new Ui.GraphView(this);
+            String[] labels = new String[hist.length];
+            long min = Long.MAX_VALUE, max = 0, sum = 0;
+            for (int i = 0; i < hist.length; i++) {
+                labels[i] = i % 5 == 0 ? String.valueOf(hist[i]) : "";
+                min = Math.min(min, hist[i]); max = Math.max(max, hist[i]);
+                sum += hist[i];
+            }
+            g.setData(hist, labels);
+            box.addView(g, new LinearLayout.LayoutParams(-1, dp(170)));
+            box.addView(tv("Last " + hist.length + " pings · best " + min
+                    + " ms · average " + (sum / hist.length) + " ms · worst "
+                    + max + " ms", 13.5f, Ui.MUTED, false));
+        }
+        AlertDialog d = dialog().setTitle("Ping history — " + p.name).setView(box)
+                .setPositiveButton("Ping now", (dd, w) -> {
+                    toast("Pinging " + p.name + "…");
+                    Executors.newSingleThreadExecutor().execute(() -> {
+                        long ms = pingProfile(p);
+                        savePing(p, ms);
+                        ui.post(() -> {
+                            toast(ms < 0 ? "No reply" : p.name + ": " + ms + " ms");
+                            pingHistoryDialog(p);
+                        });
+                    });
+                })
+                .setNegativeButton("Close", null).create();
+        d.show();
+        if (d.getWindow() != null)
+            Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
+    }
+
+    private void protocolInfo() {
+        dialog().setTitle("Protocol & security")
+            .setMessage("Protocol: WireGuard — modern, audited, fast.\n"
+                + "Encryption: ChaCha20-Poly1305, Curve25519 key exchange, "
+                + "BLAKE2s hashing. Forward secrecy: session keys rotate.\n\n"
+                + "Kill switch: fail-closed. If the tunnel drops, traffic is "
+                + "blocked (blackhole) so your real IP never shows. Prove it "
+                + "in Tools → Kill Switch Test.\n\n"
+                + "DNS: resolved through the tunnel only. IPv6 can be blocked "
+                + "to stop leaks. LAN bypass is optional and off by default.\n\n"
+                + "Obfuscation / stealth — honest limit: hiding that you use "
+                + "a VPN from a censor needs server-side support (Proton "
+                + "Stealth, Mullvad bridges). A client alone cannot fake it, "
+                + "so Aegis does not pretend to. Your traffic content is "
+                + "always encrypted; the network can see a WireGuard "
+                + "connection exists.\n\n"
+                + "No ads, no tracking, no account. Profiles and keys stay "
+                + "in app-private storage on this phone.")
+            .setPositiveButton("OK", null).show();
+    }
+
+    private void exportEncryptedBackup() {
+        EditText in = styledInput("Backup password (remember it!)", "");
+        in.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout box = dialogBox(); box.addView(in);
+        box.addView(tv("Settings only — no private keys or profiles. "
+                + "AES-256-GCM, password never stored.", 13, Ui.MUTED, false));
+        dialog().setTitle("Encrypted backup").setView(box)
+                .setPositiveButton("Encrypt & share", (d, w) -> {
+                    String pw = in.getText().toString();
+                    if (pw.length() < 6) {
+                        toast("Use at least 6 characters");
+                        return;
+                    }
+                    Executors.newSingleThreadExecutor().execute(() -> {
+                        try {
+                            String enc = Logic.encryptBackup(
+                                    settingsBackupJson(), pw);
+                            ui.post(() -> shareText(
+                                    "Aegis VPN encrypted settings backup", enc));
+                        } catch (Exception e) {
+                            ui.post(() -> toast("Encrypt failed: " + e.getMessage()));
+                        }
+                    });
+                }).setNegativeButton("Cancel", null).show();
+    }
+
     private void checkUpdate() {
         toast("Checking GitHub for updates…");
         Executors.newSingleThreadExecutor().execute(() -> {
@@ -3120,6 +3674,7 @@ public final class MainActivity extends Activity {
                 + "No internet / blocked?\nThat is Kill Switch protecting you so your real IP never leaks. On Home tap Reconnect, or tap the big Disconnect — restore internet button (also in the notification, widget and Quick Settings tile). Emergency: Settings → VPN → Aegis VPN → Block connections without VPN OFF.\n\n"
                 + "Net breaks in other apps?\nEnable battery exemption + autostart guide in Settings → Background reliability.\n\n"
                 + "Is data unlimited?\nWith Proton free profiles, yes — no daily cap, one connection at a time. Speed depends on the free server load and your line.\n\n"
+                + "Make it yours?\nSettings → Appearance & Motion: 12 UI design styles, 12 animation styles (each moves differently), accent colour, corner radius, glass opacity, font size and density — all with live preview.\n\n"
                 + "What is NOT included?\nSecure Core, streaming servers, port forwarding and dedicated IP need paid servers — this app never fakes them.")
             .setPositiveButton("Close", null)
             .setNeutralButton("Proton guide", (d, w) -> protonGuide()).show();

@@ -101,7 +101,8 @@ public final class WifiMonitorService extends Service {
 
     private synchronized void evaluate() {
         AppSettings settings = new AppSettings(this);
-        if (!settings.autoWifi()) return;
+        boolean alwaysList = !settings.alwaysSsids().isEmpty();
+        if (!settings.autoWifi() && !alwaysList) return;
         // onCapabilitiesChanged fires in bursts; throttle hard.
         long now = System.currentTimeMillis();
         if (now - lastEvalMs < 5000) {
@@ -122,13 +123,16 @@ public final class WifiMonitorService extends Service {
         if (key.equals(lastSsid)) return;
         lastSsid = key;
         VpnController ctl = VpnController.get(this);
-        boolean trusted = Logic.isTrustedSsid(ssid, settings.trustedSsids());
+        boolean always = Logic.isTrustedSsid(ssid, settings.alwaysSsids());
+        boolean trusted = !always
+                && Logic.isTrustedSsid(ssid, settings.trustedSsids());
         if (trusted) {
             if (ctl.isTunnelUp()) {
                 AppLog.log(this, "Trusted Wi-Fi — pausing VPN");
                 ctl.pauseForTrustedWifi();
             }
         } else {
+            if (!settings.autoWifi() && !always) return;
             boolean explicitlyOff = getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
                     .getBoolean("kill_suspended", false)
                     && !getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
@@ -142,7 +146,8 @@ public final class WifiMonitorService extends Service {
                 ProfileStore store = new ProfileStore(this);
                 ProfileStore.Profile p = store.byId(store.activeId());
                 if (p != null) {
-                    AppLog.log(this, "Untrusted Wi-Fi — auto-connecting");
+                    AppLog.log(this, always ? "Always-protect Wi-Fi — auto-connecting"
+                            : "Untrusted Wi-Fi — auto-connecting");
                     ctl.connect(p);
                 } else {
                     lastSsid = null; // retry when a profile exists
