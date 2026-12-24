@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="sc_connect_short">Connect VPN</string>
-    <string name="sc_connect_long">Connect Shahriar VPN</string>
+    <string name="sc_connect_long">Connect Aegis VPN</string>
     <string name="sc_servers_short">Servers</string>
     <string name="sc_servers_long">Choose a VPN server</string>
     <string name="sc_kill_short">Kill Switch Test</string>

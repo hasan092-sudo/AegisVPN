@@ -113,7 +113,7 @@ public final class ProfileStore {
         File mf = new File(dir, p.id + ".meta");
         File tmp = new File(dir, p.id + ".meta.tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            meta.store(out, "Shahriar VPN profile");
+            meta.store(out, "Aegis VPN profile");
             out.getFD().sync();
         }
         if (!tmp.renameTo(mf)) { tmp.delete(); throw new java.io.IOException("meta save failed"); }

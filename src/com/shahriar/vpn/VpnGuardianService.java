@@ -111,7 +111,7 @@ public final class VpnGuardianService extends Service {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Intent dis = new Intent(this, Notify.ActionReceiver.class)
                 .setAction(Notify.ACTION_DISCONNECT);
-        return nb.setContentTitle("Shahriar VPN — protecting your connection")
+        return nb.setContentTitle("Aegis VPN — protecting your connection")
                 .setContentText("Keeping the VPN connected in the background. "
                         + "Tap Disconnect to restore normal internet.")
                 .setSmallIcon(R.mipmap.ic_launcher)

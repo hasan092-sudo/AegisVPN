@@ -36,6 +36,12 @@ public final class AppSettings {
     }
     public String customDns(){return prefs.getString("custom_dns","");}
     public void setCustomDns(String v){prefs.edit().putString("custom_dns",v==null?"":v.trim()).apply();}
+    public int animStyle(){return Logic.clampAnimStyle(prefs.getInt("anim_style",Logic.ANIM_SMOOTH));}
+    public void setAnimStyle(int s){prefs.edit().putInt("anim_style",Logic.clampAnimStyle(s)).apply();}
+    public int animSpeed(){return Math.max(0,Math.min(2,prefs.getInt("anim_speed",1)));}
+    public void setAnimSpeed(int s){prefs.edit().putInt("anim_speed",Math.max(0,Math.min(2,s))).apply();}
+    public boolean animStagger(){return prefs.getBoolean("anim_stagger",true);}
+    public void setAnimStagger(boolean b){prefs.edit().putBoolean("anim_stagger",b).apply();}
     public boolean haptics(){return prefs.getBoolean("haptics",true);}
     public void setHaptics(boolean b){prefs.edit().putBoolean("haptics",b).apply();}
     public boolean screenshotProtect(){return prefs.getBoolean("screenshot_protect",false);}

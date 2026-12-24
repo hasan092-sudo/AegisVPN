@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.7.0
+# Aegis VPN (Android) v1.8.1
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -119,7 +119,7 @@ blocked state, phone-only items labelled), android-emulator-testing
   polling executor reused (was leaking a thread per resume), startup
   auto-label moved off main thread.
 - Per-device identity: each install auto-generates its own ID
-  (ShahriarVPN-XXXX, shown in Settings/About/onboarding) and a guided
+  (AegisVPN-XXXX, shown in Settings/About/onboarding) and a guided
   "Get your free config" wizard (open Proton account/Downloads, name the
   config with this phone's ID, Free config, import). Honest limit: the
   app cannot create Proton accounts/configs automatically; each phone
@@ -139,3 +139,11 @@ ticks and reset. APK is larger because the videos live inside it.
 
 ## v1.7.0 professional rebuild (2026-12-24)
 Connection details, server sort/filter + recent + ping bars, trusted-network management, account/device section, diagnostics, changelog, onboarding carousel, QR camera scan, refined design; Config Guide videos/checklist in menu. Paid-server features still honestly omitted.
+
+## v1.8.1 animation styles (2026-12-24)
+Settings → Animation style: 12 visibly different motions (Smooth, Spring,
+Bouncy, Elastic, Fade, Slide, Scale/Zoom, Rise, Flip, Blur fade, Minimal,
+Off), each with its own easing curve and transform, live preview, speed
+Slow/Normal/Fast, stagger toggle. Applies to tabs, cards, hero ring,
+buttons, toggles, dialogs, splash, graph and background drift. System
+Remove-animations forces Off.

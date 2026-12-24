@@ -66,14 +66,14 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.7.0 — professional rebuild: details/sort/recent/diagnostics/guide.
+ * Aegis VPN v1.7.0 — professional rebuild: details/sort/recent/diagnostics/guide.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9;
-    public static final String VERSION = "1.7.0";
-    private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
+    public static final String VERSION = "1.8.1";
+    private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
 
@@ -222,7 +222,7 @@ public final class MainActivity extends Activity {
             return;
         }
         Intent i = km.createConfirmDeviceCredentialIntent(
-                "Unlock Shahriar VPN", "Confirm it's you to open the app");
+                "Unlock Aegis VPN", "Confirm it's you to open the app");
         if (i != null) startActivityForResult(i, REQ_LOCK);
     }
 
@@ -242,11 +242,8 @@ public final class MainActivity extends Activity {
 
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
-        navBar.setBackgroundColor(Ui.NAV_BG);
-        navBar.setBackground(new android.graphics.drawable.GradientDrawable() {{
-            setColor(Ui.NAV_BG); setStroke(Math.max(1, dp(1) / 2), Ui.STROKE);
-        }});
-        navBar.setPadding(dp(10), dp(8), dp(10), dp(14));
+        navBar.setBackground(Ui.outlined(this, Ui.NAV_BG, 24));
+        navBar.setPadding(dp(8), dp(7), dp(8), dp(7));
         navBar.setElevation(dp(12));
         for (int i = 0; i < 4; i++) {
             final int idx = i;
@@ -266,7 +263,9 @@ public final class MainActivity extends Activity {
             navItems.add(item);
             navBar.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
         }
-        col.addView(navBar, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(-1, -2);
+        navLp.setMargins(dp(16), dp(4), dp(16), dp(14));
+        col.addView(navBar, navLp);
         setContentView(root);
         selectTab(0);
         // brief identity splash, fades out
@@ -275,25 +274,20 @@ public final class MainActivity extends Activity {
         splash.setGravity(Gravity.CENTER);
         splash.setBackgroundColor(Ui.BG);
         splash.addView(new Ui.LogoView(this), new LinearLayout.LayoutParams(dp(104), dp(104)));
-        TextView splashName = tv("Shahriar VPN", 20, Ui.TEXT, true);
+        TextView splashName = tv("Aegis VPN", 20, Ui.TEXT, true);
         splashName.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams snp = new LinearLayout.LayoutParams(-2, -2);
         snp.setMargins(0, dp(16), 0, 0);
         splash.addView(splashName, snp);
         root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
-        if (Ui.reducedMotion(this)) {
+        if (!Ui.animOn(this)) {
             root.removeView(splash);
         } else {
-            View logo = splash.getChildAt(0);
-            logo.setScaleX(0.82f); logo.setScaleY(0.82f); logo.setAlpha(0f);
-            logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420)
-                    .setInterpolator(Ui.spring()).start();
-            splashName.setAlpha(0f);
-            splashName.animate().alpha(1f).setStartDelay(140).setDuration(300)
-                    .setInterpolator(Ui.effects()).start();
-            splash.animate().alpha(0f).setStartDelay(720).setDuration(320)
-                    .setInterpolator(Ui.effects())
-                    .withEndAction(() -> root.removeView(splash)).start();
+            Ui.animateEnter(splash.getChildAt(0), 420, 0, 1);
+            Ui.animateEnter(splashName, 300, 140, 1);
+            splash.postDelayed(() -> Ui.animateExit(splash,
+                    Logic.MOTION_EXIT_MS, () -> root.removeView(splash)),
+                    Ui.dur(this, 720));
         }
     }
 
@@ -304,34 +298,37 @@ public final class MainActivity extends Activity {
             LinearLayout item = (LinearLayout) navItems.get(i);
             boolean sel = i == idx;
             item.setBackground(sel ? Ui.rounded(this,
-                    Ui.dark ? 0xFF1A1D2E : 0xFFECEBFF, 16) : null);
+                    Ui.dark ? 0xFF1B2233 : 0xFFE4F5EE, 18) : null);
             ((Ui.IconView) item.getChildAt(0)).setColor(sel ? Ui.ACCENT : Ui.MUTED);
             TextView label = (TextView) item.getChildAt(1);
             label.setTextColor(sel ? Ui.TEXT : Ui.MUTED);
             label.setTypeface(sel ? Ui.medium() : Ui.regular());
         }
-        if (!Ui.reducedMotion(this) && idx != prev) {
-            View icon = ((LinearLayout) navItems.get(idx)).getChildAt(0);
-            icon.setScaleX(0.78f); icon.setScaleY(0.78f);
-            icon.animate().scaleX(1f).scaleY(1f)
-                    .setDuration(Logic.MOTION_PAGE_MS)
-                    .setInterpolator(Ui.spring()).start();
+        if (Ui.animOn(this) && idx != prev) {
+            Ui.animateEnter(((LinearLayout) navItems.get(idx)).getChildAt(0),
+                    Logic.MOTION_PAGE_MS, 0, idx >= prev ? 1 : -1);
         }
         profileListSig = ""; lastUsageRefreshMs = 0; // fresh page, force render
         content.removeAllViews();
         View page = idx == 0 ? buildHome() : idx == 1 ? buildProfiles()
                 : idx == 2 ? buildTools() : buildSettings();
         content.addView(page, new FrameLayout.LayoutParams(-1, -1));
-        if (!Ui.reducedMotion(this)) {
+        if (Ui.animOn(this)) {
             int dir = idx >= prev ? 1 : -1;
-            page.setAlpha(0f);
-            page.setTranslationX(dp(26) * dir);
-            page.animate().alpha(1f).translationX(0)
-                    .setDuration(Logic.MOTION_PAGE_MS)
-                    .setInterpolator(Ui.effects()).start();
             if (page instanceof ScrollView
-                    && ((ScrollView) page).getChildAt(0) instanceof LinearLayout)
-                Ui.staggerIn((LinearLayout) ((ScrollView) page).getChildAt(0));
+                    && ((ScrollView) page).getChildAt(0) instanceof LinearLayout) {
+                // children enter in the chosen style; page stays still
+                // (one entrance layer — choreography rule)
+                LinearLayout pageRoot = (LinearLayout) ((ScrollView) page).getChildAt(0);
+                if (Logic.animStaggers(Ui.effectiveStyle(this))
+                        && settings.animStagger()) {
+                    Ui.staggerIn(pageRoot);
+                } else {
+                    Ui.animateEnter(page, Logic.MOTION_PAGE_MS, 0, dir);
+                }
+            } else {
+                Ui.animateEnter(page, Logic.MOTION_PAGE_MS, 0, dir);
+            }
         }
         refresh();
     }
@@ -371,8 +368,8 @@ public final class MainActivity extends Activity {
     }
 
     private TextView sectionTitle(LinearLayout parent, String s) {
-        TextView t = tv(s, 13, Ui.FAINT, true);
-        t.setLetterSpacing(0.12f);
+        TextView t = tv(s, 12, Ui.FAINT, true);
+        t.setLetterSpacing(0.09f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(dp(4), dp(18), 0, dp(4));
         parent.addView(t, lp);
@@ -385,12 +382,12 @@ public final class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(14), dp(14), dp(14), dp(14));
         b.setBackground(primary
-                ? Ui.gradientPill(this, Ui.ACCENT, Ui.ACCENT2, 16)
-                : Ui.rounded(this, Ui.CARD2, 16));
+                ? Ui.rounded(this, Ui.ACCENT, 14)
+                : Ui.outlined(this, Ui.CARD, 14));
         b.setClickable(true);
         b.setContentDescription(s);
         b.setMinimumHeight(dp(52));
-        Ui.addRipple(b, 16);
+        Ui.addRipple(b, 14);
         b.setOnClickListener(v -> {
             haptic(v);
             Ui.pressFeedback(v);
@@ -422,8 +419,10 @@ public final class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(9), 0, dp(9));
-        Ui.IconView iv = new Ui.IconView(this, icon, Ui.ACCENT2);
-        row.addView(iv, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        Ui.IconView iv = new Ui.IconView(this, icon, Ui.ACCENT);
+        iv.setBackground(Ui.rounded(this, Ui.CARD2, 10));
+        iv.setPadding(dp(6), dp(6), dp(6), dp(6));
+        row.addView(iv, new LinearLayout.LayoutParams(dp(38), dp(38)));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(12), 0, dp(10), 0);
@@ -477,7 +476,7 @@ public final class MainActivity extends Activity {
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(13), 0, 0, 0);
-        TextView brand = tv("Shahriar VPN", 19, Ui.TEXT, true);
+        TextView brand = tv("Aegis VPN", 19, Ui.TEXT, true);
         brand.setLetterSpacing(0.01f);
         titles.addView(brand);
         titles.addView(tv("Private by design", 12.5f, Ui.MUTED, false));
@@ -490,7 +489,7 @@ public final class MainActivity extends Activity {
 
         // Hero
         hero = new Ui.HeroView(this);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(226), dp(226));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(204), dp(204));
         hlp.gravity = Gravity.CENTER_HORIZONTAL;
         hlp.setMargins(0, dp(22), 0, dp(4));
         root.addView(hero, hlp);
@@ -649,24 +648,26 @@ public final class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(active
-                ? Ui.gradientPill(this, Ui.dark ? 0xFF1D2036 : 0xFFECEBFF,
-                        Ui.dark ? 0xFF141A2A : 0xFFE6F7F4, 18)
+                ? Ui.gradientPill(this, Ui.dark ? 0xFF14251F : 0xFFE4F5EE,
+                        Ui.dark ? 0xFF10141F : 0xFFFFFFFF, 18)
                 : Ui.glassCard(this));
         row.setPadding(dp(14), dp(13), dp(14), dp(13));
         row.setElevation(dp(2));
         // country code badge
         TextView badge = tv(Ui.countryCode(p.country, p.name), 14, Ui.ON_ACCENT, true);
         badge.setGravity(Gravity.CENTER);
-        badge.setBackground(Ui.rounded(this, Ui.CARD2, 13)); badge.setTextColor(Ui.TEXT);
+        badge.setBackground(Ui.rounded(this, Ui.CARD2, 23)); badge.setTextColor(Ui.TEXT);
         row.addView(badge, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        badge.setTextSize(13f);
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(13), 0, dp(8), 0);
-        texts.addView(tv((selectMode ? (selectedIds.contains(p.id) ? "☑ " : "☐ ") : "")
-                + (p.favourite ? "★ " : "") + p.name, 16.5f, Ui.TEXT, true));
+        texts.addView(tv((selectMode ? (selectedIds.contains(p.id) ? "Selected — " : "") : "")
+                + p.name, 16.5f, Ui.TEXT, true));
         String ep = Logic.configValue(p.conf, "Endpoint");
         texts.addView(tv((p.country.isEmpty() ? "Unknown server" : p.country)
                 + (ep == null ? "" : "  •  " + ep)
+                + (p.favourite ? "  •  Favourite" : "")
                 + (p.inPool ? "" : "  •  not in auto pool"), 12.5f, Ui.MUTED, false));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         if (withPing) {
@@ -827,7 +828,7 @@ public final class MainActivity extends Activity {
         pillButton(guideCard, "▶  Watch config video (1:25)", true,
                 v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
         pillButton(guideCard, "▶  Watch app tour A–Z (1:27)", false,
-                v -> playGuideVideo(R.raw.app_tour, "Shahriar VPN tour A–Z"));
+                v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
         pillButton(guideCard, "Open step-by-step checklist", false, v -> showGuide());
 
         sectionTitle(root, "KILL SWITCH PROOF");
@@ -908,7 +909,7 @@ public final class MainActivity extends Activity {
         logCard.addView(tv("Connection events only — never your traffic or destinations.",
                 13.5f, Ui.MUTED, false));
         pillButton(logCard, "View connection history", false, v -> showLog());
-        pillButton(logCard, "Share log (no private keys)", false, v -> shareText("Shahriar VPN log", AppLog.read(this)));
+        pillButton(logCard, "Share log (no private keys)", false, v -> shareText("Aegis VPN log", AppLog.read(this)));
         return scroll;
     }
 
@@ -1045,12 +1046,12 @@ public final class MainActivity extends Activity {
         if (!exempt) pillButton(bg, "Allow unrestricted battery (recommended)", true,
                 v -> requestBatteryExempt());
         pillButton(bg, "Autostart guide (iQOO / vivo)", false, v -> dialog()
-                .setTitle("Keep Shahriar VPN alive")
+                .setTitle("Keep Aegis VPN alive")
                 .setMessage("1. Settings → Battery → Background power consumption "
-                        + "management → Shahriar VPN → Allow background high power use.\n\n"
-                        + "2. Settings → Apps → Shahriar VPN → Permissions → "
+                        + "management → Aegis VPN → Allow background high power use.\n\n"
+                        + "2. Settings → Apps → Aegis VPN → Permissions → "
                         + "Autostart → ON.\n\n"
-                        + "3. Recent apps screen: long-press Shahriar VPN card → Lock.\n\n"
+                        + "3. Recent apps screen: long-press Aegis VPN card → Lock.\n\n"
                         + "Menu names vary by OriginOS version; search Settings for "
                         + "\"autostart\" and \"background\".")
                 .setPositiveButton("Got it", null).show());
@@ -1100,7 +1101,7 @@ public final class MainActivity extends Activity {
         pillButton(guideSet, "▶  Watch config video (1:25)", true,
                 v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
         pillButton(guideSet, "▶  Watch app tour A–Z (1:27)", false,
-                v -> playGuideVideo(R.raw.app_tour, "Shahriar VPN tour A–Z"));
+                v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
         pillButton(guideSet, "Open step-by-step checklist", false, v -> showGuide());
 
         sectionTitle(root, "APP");
@@ -1142,6 +1143,24 @@ public final class MainActivity extends Activity {
                             d.dismiss();
                             recreate();
                         }).show());
+        pillButton(app, "Animation style: "
+                + Logic.ANIM_NAMES[settings.animStyle()], false,
+                v -> showAnimationStyles());
+        pillButton(app, "Animation speed: "
+                + new String[]{"Slow", "Normal", "Fast"}[settings.animSpeed()],
+                false, v -> {
+                    String[] speeds = {"Slow", "Normal", "Fast"};
+                    dialog().setTitle("Animation speed")
+                            .setSingleChoiceItems(speeds, settings.animSpeed(),
+                                    (d, which) -> {
+                                        settings.setAnimSpeed(which);
+                                        d.dismiss(); selectTab(3);
+                                    }).show();
+                });
+        divider(app);
+        switchRow(app, Ui.IconView.BOLT, "Stagger cards",
+                "Cards enter one after another (where the style uses it)",
+                settings.animStagger(), on -> settings.setAnimStagger(on));
         pillButton(app, "Android VPN settings — Always-on + Block", false, v -> {
             try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
             catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
@@ -1168,8 +1187,8 @@ public final class MainActivity extends Activity {
         dlp.setMargins(dp(4), dp(12), dp(4), 0);
         app.addView(devId, dlp);
         pillButton(app, "Help & FAQ", false, v -> showHelp());
-        pillButton(app, "About Shahriar VPN", false, v -> showAbout());
-        TextView ver = tv("Shahriar VPN v" + VERSION + "  •  WireGuard  •  No ads, no tracking",
+        pillButton(app, "About Aegis VPN", false, v -> showAbout());
+        TextView ver = tv("Aegis VPN v" + VERSION + "  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1195,7 +1214,7 @@ public final class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             } catch (Exception e2) {
-                toast("Open Settings → Battery → Shahriar VPN → Unrestricted");
+                toast("Open Settings → Battery → Aegis VPN → Unrestricted");
             }
         }
     }
@@ -1223,13 +1242,8 @@ public final class MainActivity extends Activity {
                     : connecting ? "Connecting…" : "Disconnected";
             if (!newStatus.equals(statusTitle.getText().toString())) {
                 statusTitle.setText(newStatus);
-                if (!Ui.reducedMotion(this)) {
-                    statusTitle.setAlpha(0.25f);
-                    statusTitle.setTranslationY(dp(6));
-                    statusTitle.animate().alpha(1f).translationY(0)
-                            .setDuration(Logic.MOTION_PAGE_MS)
-                            .setInterpolator(Ui.effects()).start();
-                }
+                if (Ui.animOn(this))
+                    Ui.animateEnter(statusTitle, Logic.MOTION_PAGE_MS, 0, 1);
             }
             statusTitle.setTextColor(health == VpnController.HEALTH_CONNECTED ? Ui.ACCENT2
                     : stale ? Ui.AMBER : blocked ? Ui.DANGER : Ui.TEXT);
@@ -1532,7 +1546,7 @@ public final class MainActivity extends Activity {
             dialog().setTitle("Stay connected all day?")
                 .setMessage("iQOO/vivo battery saving can kill the VPN in the "
                         + "background and break net in other apps.\n\n"
-                        + "Allow unrestricted battery for Shahriar VPN so it "
+                        + "Allow unrestricted battery for Aegis VPN so it "
                         + "stays connected all day?")
                 .setPositiveButton("Allow unrestricted battery", (d, w) -> {
                     requestBatteryExempt();
@@ -2366,7 +2380,7 @@ public final class MainActivity extends Activity {
         pillButton(vids, "▶  Config video — get your free config (1:25)", true,
                 v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
         pillButton(vids, "▶  App tour A–Z — open to close (1:27)", false,
-                v -> playGuideVideo(R.raw.app_tour, "Shahriar VPN tour A–Z"));
+                v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
         TextView vnote = tv("Videos live inside the app — they play with no "
                 + "internet and no other app.", 12.5f, Ui.FAINT, false);
         LinearLayout.LayoutParams vnp = new LinearLayout.LayoutParams(-1, -2);
@@ -2402,14 +2416,7 @@ public final class MainActivity extends Activity {
         guideOverlay = overlay;
         rootFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         renderGuideSteps();
-        if (!Ui.reducedMotion(this)) {
-            overlay.setAlpha(0f);
-            overlay.setTranslationY(dp(30));
-            overlay.animate().alpha(1f).translationY(0)
-                    .setDuration(Logic.MOTION_PAGE_MS)
-                    .setInterpolator(Ui.effects()).start();
-            Ui.staggerIn(root);
-        }
+        if (Ui.animOn(this)) Ui.animateEnter(overlay, Logic.MOTION_PAGE_MS, 0, 1);
     }
 
     private void hideGuide() {
@@ -2417,14 +2424,8 @@ public final class MainActivity extends Activity {
         View overlay = guideOverlay;
         guideOverlay = null;
         guideStepsBox = null;
-        if (Ui.reducedMotion(this)) {
-            rootFrame.removeView(overlay);
-        } else {
-            overlay.animate().alpha(0f).translationY(dp(24))
-                    .setDuration(Logic.MOTION_EXIT_MS)
-                    .setInterpolator(Ui.effects())
-                    .withEndAction(() -> rootFrame.removeView(overlay)).start();
-        }
+        Ui.animateExit(overlay, Logic.MOTION_EXIT_MS,
+                () -> rootFrame.removeView(overlay));
     }
 
     private void renderGuideSteps() {
@@ -2475,7 +2476,7 @@ public final class MainActivity extends Activity {
              "Tools → Kill Switch Test proves your real IP never leaks.",
              "Run test"},
             {"Always-on + Block connections",
-             "Android Settings → VPN → Shahriar VPN → Always-on ON + Block "
+             "Android Settings → VPN → Aegis VPN → Always-on ON + Block "
              + "ON. To restore internet: Block OFF there, or Disconnect — "
              + "restore internet in this app.",
              "Open settings"},
@@ -2696,7 +2697,7 @@ public final class MainActivity extends Activity {
                     ksResult.setText("⚠ LEAK WARNING: internet still works after the drop!"
                             + (info.ip.isEmpty() ? "" : "\nVisible IP: " + info.ip
                             + " (" + info.country + ")")
-                            + "\nTurn ON Android Settings → VPN → Shahriar VPN → "
+                            + "\nTurn ON Android Settings → VPN → Aegis VPN → "
                             + "\"Block connections without VPN\" and test again.");
                     AppLog.log(this, "Kill switch test FAILED: internet reachable after drop");
                 }
@@ -2858,7 +2859,7 @@ public final class MainActivity extends Activity {
             NetCheck.IpInfo info = NetCheck.publicIp();
             String dns = NetCheck.dnsResolver();
             long ping = NetCheck.pingMs();
-            String report = "Shahriar VPN privacy report (v" + VERSION + ")\n"
+            String report = "Aegis VPN privacy report (v" + VERSION + ")\n"
                 + "VPN: " + (ctl.isTunnelUp() ? "Connected" : ctl.isBlocked() ? "Blocked by Kill Switch" : "Off") + "\n"
                 + "Kill Switch: " + (ctl.isKillSwitchOn() ? "ON" : "OFF")
                 + "  •  Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
@@ -2868,7 +2869,7 @@ public final class MainActivity extends Activity {
                 + "\nPing: " + (ping < 0 ? "failed" : ping + " ms")
                 + "\nHandshake: " + (ctl.handshakeAgeSec() < 0 ? "none" : ctl.handshakeAgeSec() + "s ago")
                 + "\nNo private keys in this report.";
-            ui.post(() -> { leakResult.setText(report); shareText("Shahriar VPN privacy report", report); });
+            ui.post(() -> { leakResult.setText(report); shareText("Aegis VPN privacy report", report); });
         });
     }
     private void speedHistory() {
@@ -2901,7 +2902,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Close", null).show();
     }
     private String settingsBackupJson() {
-        return "{\"app\":\"ShahriarVPN\",\"version\":\"" + VERSION + "\""
+        return "{\"app\":\"AegisVPN\",\"version\":\"" + VERSION + "\""
             + ",\"dns_index\":" + settings.dnsIndex()
             + ",\"custom_dns\":\"" + settings.customDns()
                     .replace("\\", "").replace("\"", "") + "\""
@@ -2912,16 +2913,20 @@ public final class MainActivity extends Activity {
             + ",\"auto_mobile\":" + settings.autoMobile() + ",\"haptics\":" + settings.haptics()
             + ",\"data_alert_mb\":" + settings.dataAlertMb()
             + ",\"theme\":" + prefs.getInt("theme", 0)
+            + ",\"anim_style\":" + settings.animStyle()
+            + ",\"anim_speed\":" + settings.animSpeed()
+            + ",\"anim_stagger\":" + settings.animStagger()
             + ",\"killswitch\":" + ctl.isKillSwitchOn() + "}";
     }
     private void exportBackup() {
-        shareText("Shahriar VPN settings backup (no private keys)", settingsBackupJson());
+        shareText("Aegis VPN settings backup (no private keys)", settingsBackupJson());
         toast("Settings backup ready to share/save — contains no private keys or profiles");
     }
     private void importBackup(String json) {
         try {
             org.json.JSONObject o = new org.json.JSONObject(json);
-            if (!"ShahriarVPN".equals(o.optString("app"))) { toast("Not a Shahriar VPN backup"); return; }
+            String appTag = o.optString("app");
+            if (!"AegisVPN".equals(appTag) && !"ShahriarVPN".equals(appTag)) { toast("Not an Aegis VPN backup"); return; }
             settings.setDnsIndex(Math.max(0, Math.min(
                     AppSettings.DNS_VALUES.length - 1, o.optInt("dns_index", 0))));
             String cd = o.optString("custom_dns", "");
@@ -2935,11 +2940,108 @@ public final class MainActivity extends Activity {
             settings.setDataAlertMb(o.optInt("data_alert_mb", 0));
             prefs.edit().putInt("theme",
                     Math.max(0, Math.min(2, o.optInt("theme", 0)))).apply();
+            settings.setAnimStyle(o.optInt("anim_style", Logic.ANIM_SMOOTH));
+            settings.setAnimSpeed(o.optInt("anim_speed", 1));
+            settings.setAnimStagger(o.optBoolean("anim_stagger", true));
             WifiMonitorService.sync(this);
             AppLog.log(this, "Settings backup imported");
             toast("Settings imported — profiles untouched. Reconnect to apply.");
             selectTab(3);
         } catch (Exception e) { toast("Import failed: " + e.getMessage()); }
+    }
+
+    /** Animation style picker: every style moves differently — tap one and
+     *  the preview cards replay in that exact motion. */
+    private void showAnimationStyles() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(12));
+        scroll.addView(box);
+        // Live preview: hero disc + 3 mini cards, replayed on every tap
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setGravity(Gravity.CENTER_HORIZONTAL);
+        preview.setBackground(Ui.outlined(this, Ui.CARD2, 16));
+        preview.setPadding(dp(14), dp(14), dp(14), dp(14));
+        Ui.LogoView pvLogo = new Ui.LogoView(this);
+        preview.addView(pvLogo, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        LinearLayout[] pvCards = new LinearLayout[3];
+        for (int i = 0; i < 3; i++) {
+            pvCards[i] = new LinearLayout(this);
+            pvCards[i].setOrientation(LinearLayout.HORIZONTAL);
+            pvCards[i].setGravity(Gravity.CENTER_VERTICAL);
+            pvCards[i].setBackground(Ui.glassCard(this));
+            pvCards[i].setPadding(dp(12), dp(10), dp(12), dp(10));
+            pvCards[i].addView(new Ui.IconView(this, Ui.IconView.SHIELD, Ui.ACCENT),
+                    new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView t = tv("Preview card " + (i + 1), 14, Ui.TEXT, true);
+            t.setPadding(dp(10), 0, 0, 0);
+            pvCards[i].addView(t);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, dp(8), 0, 0);
+            preview.addView(pvCards[i], lp);
+        }
+        TextView pvLabel = tv("", 13, Ui.MUTED, false);
+        pvLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+        plp.setMargins(0, dp(10), 0, 0);
+        preview.addView(pvLabel, plp);
+        box.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+        Runnable replay = () -> {
+            int st = settings.animStyle();
+            pvLabel.setText(Logic.ANIM_NAMES[st] + " — " + Logic.ANIM_DESCS[st]
+                    + (Ui.reducedMotion(this)
+                        ? "\nPhone Remove-animations is ON, so motion stays off."
+                        : ""));
+            if (!Ui.animOn(this)) return;
+            Ui.animateEnter(pvLogo, Logic.MOTION_ENTER_MS, 0, 1);
+            for (int i = 0; i < 3; i++)
+                Ui.animateEnter(pvCards[i], Logic.MOTION_ENTER_MS,
+                        Logic.animStaggers(st) && settings.animStagger()
+                                ? Logic.staggerDelayMs(i + 1) : 0, 1);
+        };
+        TextView[] rows = new TextView[Logic.ANIM_NAMES.length];
+        for (int i = 0; i < Logic.ANIM_NAMES.length; i++) {
+            final int idx = i;
+            TextView row = tv("", 15, Ui.TEXT, true);
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.setClickable(true);
+            row.setMinimumHeight(dp(52));
+            Ui.addRipple(row, 14);
+            row.setOnClickListener(v -> {
+                haptic(v);
+                settings.setAnimStyle(idx);
+                for (int j = 0; j < rows.length; j++) {
+                    boolean sel = j == idx;
+                    rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
+                            + "\n     " + Logic.ANIM_DESCS[j]);
+                    rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
+                    rows[j].setBackground(sel
+                            ? Ui.outlined(this, Ui.CARD2, 14) : null);
+                }
+                replay.run();
+            });
+            rows[i] = row;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, dp(6), 0, 0);
+            box.addView(row, lp);
+        }
+        int cur = settings.animStyle();
+        for (int j = 0; j < rows.length; j++) {
+            boolean sel = j == cur;
+            rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
+                    + "\n     " + Logic.ANIM_DESCS[j]);
+            rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
+            rows[j].setBackground(sel ? Ui.outlined(this, Ui.CARD2, 14) : null);
+        }
+        AlertDialog d = dialog().setTitle("Animation style").setView(scroll)
+                .setPositiveButton("Done", (dd, w) -> selectTab(3)).create();
+        d.show();
+        if (d.getWindow() != null)
+            Ui.animateEnter(d.getWindow().getDecorView(),
+                    Logic.MOTION_PAGE_MS, 0, 1);
+        replay.run();
     }
     private void checkUpdate() {
         toast("Checking GitHub for updates…");
@@ -2947,7 +3049,7 @@ public final class MainActivity extends Activity {
             String msg; String url = null;
             try {
                 java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
-                    "https://api.github.com/repos/hasan092-sudo/ShahriarVPN/releases/latest").openConnection();
+                    "https://api.github.com/repos/hasan092-sudo/AegisVPN/releases/latest").openConnection();
                 c.setRequestProperty("Accept", "application/vnd.github+json");
                 c.setConnectTimeout(8000); c.setReadTimeout(8000);
                 StringBuilder sb = new StringBuilder();
@@ -2977,7 +3079,7 @@ public final class MainActivity extends Activity {
 
     private void onboardingPage(int page) {
         if (isFinishing() || isDestroyed() || lockPending) return;
-        String[] titles = {"Welcome to Shahriar VPN",
+        String[] titles = {"Welcome to Aegis VPN",
                 "Your server, your choice", "Prove your IP never leaks"};
         String[] bodies = {
             "This phone's ID: " + deviceId() + "\n\n"
@@ -2992,7 +3094,7 @@ public final class MainActivity extends Activity {
                 + "real IP never shows. Prove it yourself in Tools → "
                 + "Kill Switch Test — it must show BLOCKED.\n\n"
                 + "For maximum protection also turn ON Android Settings → "
-                + "VPN → Shahriar VPN → Always-on + Block connections."};
+                + "VPN → Aegis VPN → Always-on + Block connections."};
         AlertDialog.Builder b = dialog()
                 .setTitle(titles[page] + "  (" + (page + 1) + "/3)")
                 .setMessage(bodies[page]);
@@ -3015,7 +3117,7 @@ public final class MainActivity extends Activity {
     private void showHelp() {
         dialog().setTitle("Help & FAQ")
             .setMessage("VPN will not connect?\n• Disconnect any other VPN (Android allows one at a time).\n• Allow the Android VPN permission.\n• Try Fastest server, or another country.\n\n"
-                + "No internet / blocked?\nThat is Kill Switch protecting you so your real IP never leaks. On Home tap Reconnect, or tap the big Disconnect — restore internet button (also in the notification, widget and Quick Settings tile). Emergency: Settings → VPN → Shahriar VPN → Block connections without VPN OFF.\n\n"
+                + "No internet / blocked?\nThat is Kill Switch protecting you so your real IP never leaks. On Home tap Reconnect, or tap the big Disconnect — restore internet button (also in the notification, widget and Quick Settings tile). Emergency: Settings → VPN → Aegis VPN → Block connections without VPN OFF.\n\n"
                 + "Net breaks in other apps?\nEnable battery exemption + autostart guide in Settings → Background reliability.\n\n"
                 + "Is data unlimited?\nWith Proton free profiles, yes — no daily cap, one connection at a time. Speed depends on the free server load and your line.\n\n"
                 + "What is NOT included?\nSecure Core, streaming servers, port forwarding and dedicated IP need paid servers — this app never fakes them.")
@@ -3023,7 +3125,7 @@ public final class MainActivity extends Activity {
             .setNeutralButton("Proton guide", (d, w) -> protonGuide()).show();
     }
     private void showAbout() {
-        dialog().setTitle("About Shahriar VPN")
+        dialog().setTitle("About Aegis VPN")
             .setMessage("Version " + VERSION + "\nThis phone's ID: " + deviceId()
                 + "\nEngineered by Shahriar Hasan\n\n"
                 + "Real WireGuard tunnel, fail-closed Kill Switch with built-in proof test, fastest-server auto-select, failover, split tunneling, leak/speed tests.\n\n"
@@ -3091,7 +3193,7 @@ public final class MainActivity extends Activity {
 
     private void diagnostics() {
         ProfileStore.Profile active = store.byId(store.activeId());
-        String report = "Shahriar VPN diagnostics\n"
+        String report = "Aegis VPN diagnostics\n"
                 + "Version: " + VERSION + "\n"
                 + "Device ID: " + deviceId() + "\n"
                 + "Android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -3111,7 +3213,7 @@ public final class MainActivity extends Activity {
                 + "No private keys, IPs, SSIDs or traffic in this report.";
         dialog().setTitle("Diagnostics report").setMessage(report)
                 .setPositiveButton("Share", (d, w) ->
-                        shareText("Shahriar VPN diagnostics", report))
+                        shareText("Aegis VPN diagnostics", report))
                 .setNegativeButton("Close", null).show();
     }
 

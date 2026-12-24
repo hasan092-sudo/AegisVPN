@@ -161,7 +161,7 @@ public final class WifiMonitorService extends Service {
         }
         Notification.Builder nb = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, ch) : new Notification.Builder(this);
-        return nb.setContentTitle("Shahriar VPN — Auto Wi-Fi protection")
+        return nb.setContentTitle("Aegis VPN — Auto Wi-Fi protection")
                 .setContentText("VPN auto-connects on untrusted Wi-Fi")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)

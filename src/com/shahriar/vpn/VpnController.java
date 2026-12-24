@@ -66,11 +66,11 @@ public final class VpnController {
         if (key.equals(lastNotifiedKey)) return;
         lastNotifiedKey = key;
         Notify.update(app,
-                s == Logic.UiState.CONNECTED ? "Shahriar VPN — Connected"
-                        : s == Logic.UiState.RECONNECTING ? "Shahriar VPN — Reconnecting"
-                        : s == Logic.UiState.BLOCKED ? "Shahriar VPN — Blocked by Kill Switch"
-                        : s == Logic.UiState.PAUSED ? "Shahriar VPN — Paused"
-                        : "Shahriar VPN — Off",
+                s == Logic.UiState.CONNECTED ? "Aegis VPN — Connected"
+                        : s == Logic.UiState.RECONNECTING ? "Aegis VPN — Reconnecting"
+                        : s == Logic.UiState.BLOCKED ? "Aegis VPN — Blocked by Kill Switch"
+                        : s == Logic.UiState.PAUSED ? "Aegis VPN — Paused"
+                        : "Aegis VPN — Off",
                 s == Logic.UiState.CONNECTED
                             ? currentProfileName + "  •  handshake " + handshakeAgeSec() + "s ago"
                         : s == Logic.UiState.RECONNECTING
@@ -173,7 +173,7 @@ public final class VpnController {
                         if (Logic.dataAlertDue(used, as.dataAlertMb(),
                                 prefs.getLong("data_alert_day", -1), today)) {
                             prefs.edit().putLong("data_alert_day", today).apply();
-                            Notify.alert(app, "Shahriar VPN — Data alert",
+                            Notify.alert(app, "Aegis VPN — Data alert",
                                     "VPN data today passed " + as.dataAlertMb() + " MB ("
                                     + Logic.formatBytes(used) + ").");
                             AppLog.log(app, "Data alert: " + Logic.formatBytes(used));
@@ -256,7 +256,7 @@ public final class VpnController {
         }
         final ProfileStore.Profile target = next;
         AppLog.log(app, "Failover: switching to " + target.name);
-        Notify.update(app, "Shahriar VPN — Switching server",
+        Notify.update(app, "Aegis VPN — Switching server",
                 "Old server stopped answering. Moving to " + target.name
                         + " — traffic blocked during switch.", true);
         final long gen = opGeneration;

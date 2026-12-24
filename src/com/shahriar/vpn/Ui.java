@@ -21,7 +21,7 @@ import android.content.res.ColorStateList;
 import android.provider.Settings;
 
 /**
- * Design system v1.6 — obsidian ink, one violet->cyan signature gradient,
+ * Design system v1.8 — ink-navy layers, one mint accent, status colours systematic,
  * S-shield identity, dotted world map, hairlines, restraint everywhere.
  * Tokens follow design-system layering (primitive palette -> semantic roles
  * below -> component helpers); motion follows M3 Expressive (spatial spring
@@ -41,15 +41,15 @@ public final class Ui {
         dark = theme == 1 || (theme == 0 && sysDark) || theme == 0 && !sysDark && false;
         if (theme == 0) dark = true; // premium dark is the brand default
         if (dark) {
-            BG = 0xFF06070D; BG2 = 0xFF0B0D1A; CARD = 0xCC12141F; CARD2 = 0xFF171A29;
-            STROKE = 0xFF2C3249; TEXT = 0xFFF2F3F8; MUTED = 0xFF9BA3B8; FAINT = 0xFF8A93AB; // 6.6:1 on BG
-            ACCENT = 0xFF8B7CFF; ACCENT2 = 0xFF38E1D4; DANGER = 0xFFFF6473;
-            AMBER = 0xFFE8B45A; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFA090B14;
+            BG = 0xFF07090F; BG2 = 0xFF0B0E16; CARD = 0xFF10141F; CARD2 = 0xFF171C2A;
+            STROKE = 0xFF232A3D; TEXT = 0xFFF4F6FA; MUTED = 0xFFA3ABC0; FAINT = 0xFF8E97AF;
+            ACCENT = 0xFF2EE6A8; ACCENT2 = 0xFF8B7CFF; DANGER = 0xFFFF6473;
+            AMBER = 0xFFF2B84B; ON_ACCENT = 0xFF04120C; NAV_BG = 0xF20D1019;
         } else {
-            BG = 0xFFF4F5F9; BG2 = 0xFFECEEF6; CARD = 0xF7FFFFFF; CARD2 = 0xFFEFF1F8;
-            STROKE = 0xFFD3D9E8; TEXT = 0xFF11131D; MUTED = 0xFF5A6378; FAINT = 0xFF646E86; // 4.7:1
-            ACCENT = 0xFF6D5DF6; ACCENT2 = 0xFF087A70; DANGER = 0xFFC22E44; // all >=4.5:1 as text
-            AMBER = 0xFF8F620E; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFAFFFFFF;
+            BG = 0xFFF5F6F9; BG2 = 0xFFECEEF4; CARD = 0xFFFFFFFF; CARD2 = 0xFFEFF1F7;
+            STROKE = 0xFFDCE1EC; TEXT = 0xFF10131C; MUTED = 0xFF576176; FAINT = 0xFF626C82;
+            ACCENT = 0xFF047857; ACCENT2 = 0xFF6D5DF6; DANGER = 0xFFC22E44;
+            AMBER = 0xFF8F620E; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xF2FFFFFF;
         }
     }
 
@@ -70,16 +70,153 @@ public final class Ui {
     /** Effects easing (colour/alpha): critically damped, never overshoots. */
     public static DecelerateInterpolator effects() { return new DecelerateInterpolator(1.6f); }
 
-    /** Premium press feedback: quick compress, spring release. Interruptible. */
-    public static void pressFeedback(View v) {
-        if (reducedMotion(v.getContext())) return;
+    // ---- Animation style engine (v1.8.1): user-chosen style drives every
+    // animation in the app. Each style has its own curve + transform
+    // (Logic.animCurve / animFrom), so styles look visibly different.
+    public static int animStyle(Context c) {
+        return Logic.clampAnimStyle(c.getSharedPreferences("shahriar_vpn",
+                Context.MODE_PRIVATE).getInt("anim_style", Logic.ANIM_SMOOTH));
+    }
+    public static int animSpeed(Context c) {
+        return Math.max(0, Math.min(2, c.getSharedPreferences("shahriar_vpn",
+                Context.MODE_PRIVATE).getInt("anim_speed", 1)));
+    }
+    /** Effective style: system Remove-animations always wins (forces Off). */
+    public static int effectiveStyle(Context c) {
+        return reducedMotion(c) ? Logic.ANIM_OFF : animStyle(c);
+    }
+    public static boolean animOn(Context c) {
+        return effectiveStyle(c) != Logic.ANIM_OFF;
+    }
+    public static long dur(Context c, long baseMs) {
+        return Logic.animDurationMs(effectiveStyle(c), animSpeed(c), baseMs);
+    }
+    /** Interpolator that follows the chosen style's own curve. */
+    public static android.view.animation.Interpolator styleInterp(Context c) {
+        final int s = effectiveStyle(c);
+        return t -> Logic.animCurve(s, t);
+    }
+    private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
+    private static void applyFrom(View v, float[] f, float k, int dir, float density) {
+        // k = remaining fraction (1 at start, 0 settled, negative on overshoot)
+        v.setAlpha(clamp01(1f - (1f - f[0]) * k));
+        v.setTranslationX(f[1] * density * dir * k);
+        v.setTranslationY(f[2] * density * k);
+        float sc = 1f - (1f - f[3]) * k;
+        v.setScaleX(sc); v.setScaleY(sc);
+        v.setRotationX(f[4] * k);
+        if (f[4] != 0f) v.setCameraDistance(9000f * density);
+    }
+    private static void resetTransform(View v) {
+        v.setAlpha(1f); v.setTranslationX(0f); v.setTranslationY(0f);
+        v.setScaleX(1f); v.setScaleY(1f); v.setRotationX(0f);
+    }
+    /** Entrance in the chosen style. dir: +1 forward, -1 back, 0 neutral. */
+    public static void animateEnter(View v, long baseMs, long delayMs, int dir) {
+        Context c = v.getContext();
+        int style = effectiveStyle(c);
         v.animate().cancel();
-        v.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90)
-                .setInterpolator(effects())
-                .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f)
-                        .setDuration(Logic.MOTION_MICRO_MS).setInterpolator(spring())
-                        .start())
-                .start();
+        if (style == Logic.ANIM_OFF) { resetTransform(v); return; }
+        final float[] f = Logic.animFrom(style);
+        final float density = v.getResources().getDisplayMetrics().density;
+        final int d = dir == 0 ? 1 : dir;
+        applyFrom(v, f, 1f, d, density);
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(dur(c, baseMs));
+        a.setStartDelay(delayMs);
+        a.addUpdateListener(an -> {
+            float curve = Logic.animCurve(style, (Float) an.getAnimatedValue());
+            applyFrom(v, f, 1f - curve, d, density);
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator an) {
+                resetTransform(v);
+            }
+            @Override public void onAnimationCancel(android.animation.Animator an) {
+                resetTransform(v);
+            }
+        });
+        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View x) { }
+            @Override public void onViewDetachedFromWindow(View x) {
+                a.cancel(); resetTransform(v);
+                v.removeOnAttachStateChangeListener(this);
+            }
+        });
+        a.start();
+    }
+    /** Exit in the chosen style (reverse transform, exit ~70% of enter). */
+    public static void animateExit(View v, long baseMs, Runnable end) {
+        Context c = v.getContext();
+        int style = effectiveStyle(c);
+        v.animate().cancel();
+        if (style == Logic.ANIM_OFF) { if (end != null) end.run(); return; }
+        final float[] f = Logic.animFrom(style);
+        final float density = v.getResources().getDisplayMetrics().density;
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(dur(c, baseMs));
+        a.addUpdateListener(an -> {
+            float curve = Logic.animCurve(style, (Float) an.getAnimatedValue());
+            applyFrom(v, f, curve, 1, density);
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator an) {
+                if (end != null) end.run();
+            }
+        });
+        a.start();
+    }
+
+    /** Press feedback in the chosen style: each style presses differently. */
+    public static void pressFeedback(View v) {
+        Context c = v.getContext();
+        int style = effectiveStyle(c);
+        if (style == Logic.ANIM_OFF || style == Logic.ANIM_MINIMAL) return;
+        v.animate().cancel();
+        float density = v.getResources().getDisplayMetrics().density;
+        // compress phase, then release along the style's own curve
+        Runnable release = () -> {
+            ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(dur(c, Logic.MOTION_MICRO_MS));
+            float sx = v.getScaleX(), sy = v.getScaleY();
+            float tx = v.getTranslationX(), ty = v.getTranslationY();
+            float rx = v.getRotationX(), al = v.getAlpha();
+            a.addUpdateListener(an -> {
+                float k = 1f - Logic.animCurve(style, (Float) an.getAnimatedValue());
+                v.setScaleX(1f - (1f - sx) * k);
+                v.setScaleY(1f - (1f - sy) * k);
+                v.setTranslationX(tx * k);
+                v.setTranslationY(ty * k);
+                v.setRotationX(rx * k);
+                v.setAlpha(clamp01(1f - (1f - al) * k));
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator an) {
+                    resetTransform(v);
+                }
+            });
+            a.start();
+        };
+        switch (style) {
+            case Logic.ANIM_FADE: case Logic.ANIM_BLUR_FADE:
+                v.setAlpha(0.55f); release.run(); break;
+            case Logic.ANIM_SLIDE:
+                v.setTranslationX(7 * density); release.run(); break;
+            case Logic.ANIM_RISE:
+                v.setTranslationY(6 * density); release.run(); break;
+            case Logic.ANIM_FLIP:
+                v.setCameraDistance(9000f * density);
+                v.setRotationX(14f); release.run(); break;
+            case Logic.ANIM_SCALE: case Logic.ANIM_ELASTIC:
+                v.setScaleX(0.90f); v.setScaleY(0.90f); release.run(); break;
+            case Logic.ANIM_BOUNCY:
+                v.setScaleX(1.05f); v.setScaleY(0.92f); release.run(); break;
+            default: // Smooth / Spring: quick compress
+                v.animate().scaleX(0.965f).scaleY(0.965f)
+                        .setDuration(Math.max(1, dur(c, 90)))
+                        .setInterpolator(effects())
+                        .withEndAction(release).start();
+        }
     }
     /** Ripple foreground clipped to the view's rounded background shape. */
     public static void addRipple(View v, int radiusDp) {
@@ -92,20 +229,21 @@ public final class Ui {
         v.setForeground(new RippleDrawable(
                 ColorStateList.valueOf(ripple), null, mask));
     }
-    /** Staggered entrance for a page's direct children (cards/sections). */
+    /** Staggered entrance for a page's direct children (cards/sections),
+     *  each child entering in the chosen style. One entrance layer only:
+     *  when children stagger, the page itself does not also slide. */
     public static void staggerIn(android.view.ViewGroup root) {
-        if (reducedMotion(root.getContext())) return;
-        float dy = 16 * root.getResources().getDisplayMetrics().density;
+        Context c = root.getContext();
+        int style = effectiveStyle(c);
+        if (style == Logic.ANIM_OFF) return;
+        boolean stagger = Logic.animStaggers(style) && c.getSharedPreferences(
+                "shahriar_vpn", Context.MODE_PRIVATE).getBoolean("anim_stagger", true);
         int n = Math.min(root.getChildCount(), 14);
         for (int i = 0; i < n; i++) {
-            View child = root.getChildAt(i);
-            child.setAlpha(0f);
-            child.setTranslationY(dy);
-            child.animate().alpha(1f).translationY(0)
-                    .setStartDelay(Logic.staggerDelayMs(i))
-                    .setDuration(Logic.MOTION_ENTER_MS)
-                    .setInterpolator(effects())
-                    .start();
+            long delay = stagger
+                    ? Math.round(Logic.staggerDelayMs(i) * Logic.animSpeedFactor(animSpeed(c)))
+                    : 0;
+            animateEnter(root.getChildAt(i), Logic.MOTION_ENTER_MS, delay, 1);
         }
     }
 
@@ -116,12 +254,20 @@ public final class Ui {
         return g;
     }
 
+    public static GradientDrawable outlined(Context c, int fill, int radiusDp) {
+        float d = c.getResources().getDisplayMetrics().density;
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(radiusDp * d);
+        g.setStroke(Math.max(1, (int) d), STROKE);
+        return g;
+    }
+
     public static GradientDrawable glassCard(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
-        GradientDrawable g = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{CARD, dark ? 0xB80D0F1A : 0xE8F7F8FC});
-        g.setCornerRadius(20 * d);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(CARD);
+        g.setCornerRadius(18 * d);
         g.setStroke(Math.max(1, (int) d), STROKE);
         return g;
     }
@@ -163,7 +309,7 @@ public final class Ui {
         private final boolean still;
         public BgView(Context c) {
             super(c);
-            still = reducedMotion(c);
+            still = !animOn(c) || Logic.animDriftFactor(animStyle(c)) == 0f;
             band.setStyle(Paint.Style.STROKE);
             band.setStrokeCap(Paint.Cap.ROUND);
         }
@@ -200,24 +346,12 @@ public final class Ui {
             p.setStyle(Paint.Style.FILL);
             cv.drawRect(0, 0, w, h, p);
             p.setShader(null);
-            if (!still) phase += 0.008f; // slower drift: premium, not busy
+            if (!still) phase += 0.008f * Logic.animDriftFactor(animStyle(getContext()));
             float ax = (float) Math.sin(phase) * w * 0.08f;
             float ay = (float) Math.cos(phase * 0.8f) * h * 0.025f;
-            glow(cv, w * 0.30f + ax, h * 0.16f + ay, w * 0.80f, ACCENT, dark ? 24 : 13);
-            glow(cv, w * 0.85f - ax, h * 0.34f - ay, w * 0.62f, ACCENT2, dark ? 14 : 9);
-            glow(cv, w * 0.55f + ax * 0.6f, h * 0.92f, w * 0.70f, ACCENT, dark ? 9 : 5);
-            for (int i = 0; i < 2; i++) {
-                Path bp = new Path();
-                float y0 = h * (0.10f + i * 0.07f) + ay * (i == 0 ? 1 : -1);
-                bp.moveTo(-w * 0.1f, y0 + h * 0.05f);
-                bp.cubicTo(w * 0.3f, y0 - h * 0.06f, w * 0.65f, y0 + h * 0.07f,
-                        w * 1.1f, y0 - h * 0.03f);
-                band.setStrokeWidth(h * 0.045f);
-                int bc = i == 0 ? ACCENT : ACCENT2;
-                band.setColor(Color.argb(dark ? 11 : 8, Color.red(bc),
-                        Color.green(bc), Color.blue(bc)));
-                cv.drawPath(bp, band);
-            }
+            glow(cv, w * 0.50f + ax, h * 0.02f + ay, w * 0.85f, ACCENT2, dark ? 16 : 8);
+            glow(cv, w * 0.88f - ax, h * 0.20f - ay, w * 0.55f, ACCENT, dark ? 8 : 5);
+            
             if (dots != null) {
                 int mr = Color.red(MUTED), mg = Color.green(MUTED), mb = Color.blue(MUTED);
                 for (int i = 0; i < dots.length; i += 4) {
@@ -242,42 +376,37 @@ public final class Ui {
         }
     }
 
-    /** S-shield identity mark: hairline shield, gradient S ribbon (tunnel arc). */
+    /** Brand mark v1.8: Aegis — bold shield (aegis) with an A cut through it.
+     *  Geometric, one accent, legible at launcher size, name-independent. */
     public static void drawLogo(Canvas cv, float cx, float cy, float size, boolean onDark) {
         float u = size / 100f;
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // shield outline
         Path sh = new Path();
-        sh.moveTo(cx, cy - 44*u);
-        sh.cubicTo(cx + 14*u, cy - 36*u, cx + 26*u, cy - 34*u, cx + 36*u, cy - 33*u);
-        sh.lineTo(cx + 36*u, cy + 2*u);
-        sh.cubicTo(cx + 36*u, cy + 26*u, cx + 20*u, cy + 38*u, cx, cy + 46*u);
-        sh.cubicTo(cx - 20*u, cy + 38*u, cx - 36*u, cy + 26*u, cx - 36*u, cy + 2*u);
-        sh.lineTo(cx - 36*u, cy - 33*u);
-        sh.cubicTo(cx - 26*u, cy - 34*u, cx - 14*u, cy - 36*u, cx, cy - 44*u);
+        sh.moveTo(cx, cy - 42*u);
+        sh.cubicTo(cx + 12*u, cy - 35*u, cx + 24*u, cy - 33*u, cx + 34*u, cy - 32*u);
+        sh.lineTo(cx + 34*u, cy + 4*u);
+        sh.cubicTo(cx + 34*u, cy + 25*u, cx + 19*u, cy + 37*u, cx, cy + 44*u);
+        sh.cubicTo(cx - 19*u, cy + 37*u, cx - 34*u, cy + 25*u, cx - 34*u, cy + 4*u);
+        sh.lineTo(cx - 34*u, cy - 32*u);
+        sh.cubicTo(cx - 24*u, cy - 33*u, cx - 12*u, cy - 35*u, cx, cy - 42*u);
         sh.close();
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new LinearGradient(cx, cy - 46*u, cx, cy + 46*u,
-                onDark ? 0xFF191D2E : 0xFFFFFFFF, onDark ? 0xFF0C0E18 : 0xFFECEEF6,
-                Shader.TileMode.CLAMP));
+        p.setShader(new LinearGradient(cx - 34*u, cy - 42*u, cx + 34*u, cy + 44*u,
+                ACCENT2, ACCENT, Shader.TileMode.CLAMP));
         cv.drawPath(sh, p);
         p.setShader(null);
+        // A: two bold legs + crossbar, endpoint dot = exit node
+        Path a = new Path();
+        a.moveTo(cx - 16*u, cy + 22*u);
+        a.lineTo(cx, cy - 20*u);
+        a.lineTo(cx + 16*u, cy + 22*u);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(2.4f * u);
-        p.setColor(onDark ? 0xFF3A4160 : 0xFFC9CFE2);
-        cv.drawPath(sh, p);
-        // S ribbon
-        Path sPath = new Path();
-        sPath.moveTo(cx + 15*u, cy - 20*u);
-        sPath.cubicTo(cx + 8*u, cy - 28*u, cx - 14*u, cy - 27*u, cx - 14*u, cy - 14*u);
-        sPath.cubicTo(cx - 14*u, cy - 2*u, cx + 15*u, cy - 1*u, cx + 15*u, cy + 11*u);
-        sPath.cubicTo(cx + 15*u, cy + 24*u, cx - 8*u, cy + 27*u, cx - 16*u, cy + 18*u);
         p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(9f * u);
-        p.setShader(new LinearGradient(cx - 18*u, cy - 28*u, cx + 18*u, cy + 28*u,
-                ACCENT, ACCENT2, Shader.TileMode.CLAMP));
-        cv.drawPath(sPath, p);
-        p.setShader(null);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeWidth(10f * u);
+        p.setColor(onDark ? 0xFF07090F : 0xFFFFFFFF);
+        cv.drawPath(a, p);
+        cv.drawLine(cx - 8.5f*u, cy + 8*u, cx + 8.5f*u, cy + 8*u, p);
     }
 
     public static final class LogoView extends View {
@@ -299,8 +428,8 @@ public final class Ui {
 
         public HeroView(Context c) { super(c); setClickable(true); }
         private int stateColor(int s) {
-            return s == ON ? ACCENT2 : s == BLOCKED ? DANGER
-                    : s == CONNECTING ? ACCENT : s == PAUSED ? AMBER : FAINT;
+            return s == ON ? ACCENT : s == BLOCKED ? DANGER
+                    : s == CONNECTING ? AMBER : s == PAUSED ? AMBER : FAINT;
         }
         public void setState(int s) {
             if (s == state) { invalidate(); return; }
@@ -308,10 +437,10 @@ public final class Ui {
             // Effects spring: colour cross-fades, never overshoots.
             if (morph != null) morph.cancel();
             final int from = shownColor, to = stateColor(s);
-            if (reducedMotion(getContext())) { shownColor = to; invalidate(); return; }
+            if (!animOn(getContext())) { shownColor = to; invalidate(); return; }
             morph = ValueAnimator.ofFloat(0f, 1f);
-            morph.setDuration(Logic.MOTION_PAGE_MS);
-            morph.setInterpolator(effects());
+            morph.setDuration(dur(getContext(), Logic.MOTION_PAGE_MS));
+            morph.setInterpolator(styleInterp(getContext()));
             morph.addUpdateListener(a -> {
                 shownColor = Logic.blendArgb(from, to, (Float) a.getAnimatedValue());
                 invalidate();
@@ -344,29 +473,20 @@ public final class Ui {
             p.setColor(Color.argb(dark ? 90 : 110, Color.red(STROKE),
                     Color.green(STROKE), Color.blue(STROKE)));
             cv.drawCircle(cx, cy, ringR, p);
-            p.setStrokeWidth(dp(2));
-            for (int i = 0; i < 48; i++) {
-                double a = i * Math.PI / 24;
-                float r1 = ringR + dp(6), r2 = ringR + dp(i % 12 == 0 ? 11 : 8);
-                p.setColor(Color.argb(i % 12 == 0 ? 110 : 46, Color.red(MUTED),
-                        Color.green(MUTED), Color.blue(MUTED)));
-                cv.drawLine(cx + (float) Math.cos(a) * r1, cy + (float) Math.sin(a) * r1,
-                        cx + (float) Math.cos(a) * r2, cy + (float) Math.sin(a) * r2, p);
-            }
             // state arc, thin and precise
             RectF arc = new RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR);
             p.setStrokeWidth(dp(3));
             if (state == ON) {
                 p.setShader(new android.graphics.SweepGradient(cx, cy,
-                        new int[]{ACCENT, ACCENT2, ACCENT}, null));
+                        new int[]{ACCENT2, ACCENT, ACCENT2}, null));
                 float pulse = 0.82f + 0.18f * (float) Math.sin(phase * 2f);
                 p.setAlpha((int) (255 * pulse));
                 cv.drawArc(arc, -90, 360, false, p);
                 p.setShader(null); p.setAlpha(255);
             } else if (state == CONNECTING) {
-                p.setColor(ACCENT);
+                p.setColor(AMBER);
                 cv.drawArc(arc, phase * 240f, 96, false, p);
-                p.setColor(ACCENT2);
+                p.setColor(ACCENT);
                 cv.drawArc(arc, phase * 240f + 180, 40, false, p);
             } else if (state == BLOCKED) {
                 p.setColor(main);
@@ -398,7 +518,7 @@ public final class Ui {
                 cv.drawRoundRect(new RectF(cx + gap, cy - bh / 2,
                         cx + gap + bw, cy + bh / 2), bw / 2, bw / 2, p);
             }
-            if ((state == ON || state == CONNECTING) && isShown()
+            if (animOn(getContext()) && (state == ON || state == CONNECTING) && isShown()
                     && getWindowVisibility() == View.VISIBLE)
                 postInvalidateDelayed(50);
         }
@@ -574,8 +694,8 @@ public final class Ui {
             final float from = t, to = on ? 1f : 0f;
             android.animation.ValueAnimator a =
                     android.animation.ValueAnimator.ofFloat(from, to);
-            a.setDuration(reducedMotion(getContext()) ? 0 : Logic.MOTION_MICRO_MS);
-            a.setInterpolator(spring());
+            a.setDuration(dur(getContext(), Logic.MOTION_MICRO_MS));
+            a.setInterpolator(styleInterp(getContext()));
             a.addUpdateListener(an -> { t = (Float) an.getAnimatedValue(); invalidate(); });
             a.start();
             if (notify && listener != null) listener.onToggle(on);
@@ -614,12 +734,12 @@ public final class Ui {
         public void setData(long[] v, String[] l) {
             boolean changed = !java.util.Arrays.equals(values, v);
             values = v; labels = l;
-            if (changed && !reducedMotion(getContext())) {
+            if (changed && animOn(getContext())) {
+                final int style = effectiveStyle(getContext());
                 ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
-                a.setDuration(Logic.MOTION_ENTER_MS);
-                a.setInterpolator(effects());
+                a.setDuration(dur(getContext(), Logic.MOTION_ENTER_MS));
                 a.addUpdateListener(an -> {
-                    grow = Logic.easeOutCubic((Float) an.getAnimatedValue());
+                    grow = Logic.animCurve(style, (Float) an.getAnimatedValue());
                     invalidate();
                 });
                 a.start();

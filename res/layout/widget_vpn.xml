@@ -10,7 +10,7 @@
         android:id="@+id/widget_status"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Shahriar VPN — Off"
+        android:text="Aegis VPN — Off"
         android:textColor="#F2F3F8"
         android:textSize="16sp"
         android:textStyle="bold" />

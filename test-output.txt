@@ -129,8 +129,171 @@ ok - spring settles at target
 ok - spring overshoot under 10 percent
 ok - colour blend clamped, no overshoot
 ok - exits faster than entrances
+ok - 12 animation styles
+ok - anim curve endpoints Smooth
+ok - anim curve endpoints Spring
+ok - anim curve endpoints Bouncy
+ok - anim curve endpoints Elastic
+ok - anim curve endpoints Fade
+ok - anim curve endpoints Slide
+ok - anim curve endpoints Scale / Zoom
+ok - anim curve endpoints Rise
+ok - anim curve endpoints Flip
+ok - anim curve endpoints Blur fade
+ok - anim curve endpoints Minimal
+ok - anim curve endpoints Off
+ok - anim curves distinct: Smooth vs Spring (0.3805563)
+ok - anim curves distinct: Smooth vs Bouncy (0.21571872)
+ok - anim curves distinct: Smooth vs Elastic (0.9676784)
+ok - anim curves distinct: Smooth vs Fade (0.44099998)
+ok - anim curves distinct: Smooth vs Slide (0.17493004)
+ok - anim curves distinct: Smooth vs Scale / Zoom (0.2058)
+ok - anim curves distinct: Smooth vs Rise (0.10289997)
+ok - anim curves distinct: Smooth vs Flip (0.549)
+ok - anim curves distinct: Smooth vs Blur fade (0.2605716)
+ok - anim curves distinct: Smooth vs Minimal (0.38362497)
+ok - anim curves distinct: Smooth vs Off (0.614125)
+ok - anim curves distinct: Spring vs Bouncy (0.577116)
+ok - anim curves distinct: Spring vs Elastic (0.60628116)
+ok - anim curves distinct: Spring vs Fade (0.82155627)
+ok - anim curves distinct: Spring vs Slide (0.20562625)
+ok - anim curves distinct: Spring vs Scale / Zoom (0.20967233)
+ok - anim curves distinct: Spring vs Rise (0.27765632)
+ok - anim curves distinct: Spring vs Flip (0.92955625)
+ok - anim curves distinct: Spring vs Blur fade (0.16255629)
+ok - anim curves distinct: Spring vs Minimal (0.7375563)
+ok - anim curves distinct: Spring vs Off (0.25272775)
+ok - anim curves distinct: Bouncy vs Elastic (1.1833972)
+ok - anim curves distinct: Bouncy vs Fade (0.46462506)
+ok - anim curves distinct: Bouncy vs Slide (0.3861384)
+ok - anim curves distinct: Bouncy vs Scale / Zoom (0.36744365)
+ok - anim curves distinct: Bouncy vs Rise (0.30783746)
+ok - anim curves distinct: Bouncy vs Flip (0.57262504)
+ok - anim curves distinct: Bouncy vs Blur fade (0.47629032)
+ok - anim curves distinct: Bouncy vs Minimal (0.38062507)
+ok - anim curves distinct: Bouncy vs Off (0.82984376)
+ok - anim curves distinct: Elastic vs Fade (1.2928034)
+ok - anim curves distinct: Elastic vs Slide (0.79725873)
+ok - anim curves distinct: Elastic vs Scale / Zoom (0.8159535)
+ok - anim curves distinct: Elastic vs Rise (0.8755597)
+ok - anim curves distinct: Elastic vs Flip (1.3400534)
+ok - anim curves distinct: Elastic vs Blur fade (0.7071068)
+ok - anim curves distinct: Elastic vs Minimal (1.2035534)
+ok - anim curves distinct: Elastic vs Off (0.3535534)
+ok - anim curves distinct: Fade vs Slide (0.61593)
+ok - anim curves distinct: Fade vs Scale / Zoom (0.6468)
+ok - anim curves distinct: Fade vs Rise (0.54389995)
+ok - anim curves distinct: Fade vs Flip (0.10800001)
+ok - anim curves distinct: Fade vs Blur fade (0.659)
+ok - anim curves distinct: Fade vs Minimal (0.09375)
+ok - anim curves distinct: Fade vs Off (0.93925)
+ok - anim curves distinct: Slide vs Scale / Zoom (0.08064002)
+ok - anim curves distinct: Slide vs Rise (0.07830095)
+ok - anim curves distinct: Slide vs Flip (0.72393)
+ok - anim curves distinct: Slide vs Blur fade (0.090151906)
+ok - anim curves distinct: Slide vs Minimal (0.53193)
+ok - anim curves distinct: Slide vs Off (0.44370532)
+ok - anim curves distinct: Scale / Zoom vs Rise (0.115706205)
+ok - anim curves distinct: Scale / Zoom vs Flip (0.75479996)
+ok - anim curves distinct: Scale / Zoom vs Blur fade (0.108846664)
+ok - anim curves distinct: Scale / Zoom vs Minimal (0.5742)
+ok - anim curves distinct: Scale / Zoom vs Off (0.46240008)
+ok - anim curves distinct: Rise vs Flip (0.65189993)
+ok - anim curves distinct: Rise vs Blur fade (0.16845286)
+ok - anim curves distinct: Rise vs Minimal (0.45989996)
+ok - anim curves distinct: Rise vs Off (0.5220063)
+ok - anim curves distinct: Flip vs Blur fade (0.76699996)
+ok - anim curves distinct: Flip vs Minimal (0.192)
+ok - anim curves distinct: Flip vs Off (0.9865)
+ok - anim curves distinct: Blur fade vs Minimal (0.575)
+ok - anim curves distinct: Blur fade vs Off (0.3535534)
+ok - anim curves distinct: Minimal vs Off (0.85)
+ok - anim transforms distinct: Smooth vs Spring
+ok - anim transforms distinct: Smooth vs Bouncy
+ok - anim transforms distinct: Smooth vs Elastic
+ok - anim transforms distinct: Smooth vs Fade
+ok - anim transforms distinct: Smooth vs Slide
+ok - anim transforms distinct: Smooth vs Scale / Zoom
+ok - anim transforms distinct: Smooth vs Rise
+ok - anim transforms distinct: Smooth vs Flip
+ok - anim transforms distinct: Smooth vs Blur fade
+ok - anim transforms distinct: Smooth vs Minimal
+ok - anim transforms distinct: Smooth vs Off
+ok - anim transforms distinct: Spring vs Bouncy
+ok - anim transforms distinct: Spring vs Elastic
+ok - anim transforms distinct: Spring vs Fade
+ok - anim transforms distinct: Spring vs Slide
+ok - anim transforms distinct: Spring vs Scale / Zoom
+ok - anim transforms distinct: Spring vs Rise
+ok - anim transforms distinct: Spring vs Flip
+ok - anim transforms distinct: Spring vs Blur fade
+ok - anim transforms distinct: Spring vs Minimal
+ok - anim transforms distinct: Spring vs Off
+ok - anim transforms distinct: Bouncy vs Elastic
+ok - anim transforms distinct: Bouncy vs Fade
+ok - anim transforms distinct: Bouncy vs Slide
+ok - anim transforms distinct: Bouncy vs Scale / Zoom
+ok - anim transforms distinct: Bouncy vs Rise
+ok - anim transforms distinct: Bouncy vs Flip
+ok - anim transforms distinct: Bouncy vs Blur fade
+ok - anim transforms distinct: Bouncy vs Minimal
+ok - anim transforms distinct: Bouncy vs Off
+ok - anim transforms distinct: Elastic vs Fade
+ok - anim transforms distinct: Elastic vs Slide
+ok - anim transforms distinct: Elastic vs Scale / Zoom
+ok - anim transforms distinct: Elastic vs Rise
+ok - anim transforms distinct: Elastic vs Flip
+ok - anim transforms distinct: Elastic vs Blur fade
+ok - anim transforms distinct: Elastic vs Minimal
+ok - anim transforms distinct: Elastic vs Off
+ok - anim transforms distinct: Fade vs Slide
+ok - anim transforms distinct: Fade vs Scale / Zoom
+ok - anim transforms distinct: Fade vs Rise
+ok - anim transforms distinct: Fade vs Flip
+ok - anim transforms distinct: Fade vs Blur fade
+ok - anim transforms distinct: Fade vs Minimal
+ok - anim transforms distinct: Fade vs Off
+ok - anim transforms distinct: Slide vs Scale / Zoom
+ok - anim transforms distinct: Slide vs Rise
+ok - anim transforms distinct: Slide vs Flip
+ok - anim transforms distinct: Slide vs Blur fade
+ok - anim transforms distinct: Slide vs Minimal
+ok - anim transforms distinct: Slide vs Off
+ok - anim transforms distinct: Scale / Zoom vs Rise
+ok - anim transforms distinct: Scale / Zoom vs Flip
+ok - anim transforms distinct: Scale / Zoom vs Blur fade
+ok - anim transforms distinct: Scale / Zoom vs Minimal
+ok - anim transforms distinct: Scale / Zoom vs Off
+ok - anim transforms distinct: Rise vs Flip
+ok - anim transforms distinct: Rise vs Blur fade
+ok - anim transforms distinct: Rise vs Minimal
+ok - anim transforms distinct: Rise vs Off
+ok - anim transforms distinct: Flip vs Blur fade
+ok - anim transforms distinct: Flip vs Minimal
+ok - anim transforms distinct: Flip vs Off
+ok - anim transforms distinct: Blur fade vs Minimal
+ok - anim transforms distinct: Blur fade vs Off
+ok - anim transforms distinct: Minimal vs Off
+ok - spring overshoots a little
+ok - bounce never overshoots, lands repeatedly
+ok - elastic rings past target
+ok - bounce visibly slower mid-flight than smooth
+ok - slide moves sideways, fade does not move
+ok - flip tilts in 3D
+ok - rise comes from below
+ok - bouncy drops from above
+ok - scale zooms from small
+ok - blur fade settles from large
+ok - off = no animation
+ok - minimal shorter than smooth
+ok - bounce gets time to bounce
+ok - speed slow > normal > fast
+ok - stagger by style
+ok - anim style clamped (corrupt backup safe)
+ok - background drift follows style
 ok - device id format valid
 ok - device id prefix
+ok - legacy device id kept valid
 ok - device ids differ per seed
 ok - ambiguous chars rejected in device id
 ok - null device id rejected
@@ -148,4 +311,10 @@ ok - endpoint mask edge cases
 ok - recent dedup newest first
 ok - recent capped
 ok - changelog present
-ALL 150 TESTS PASSED
+ok - dark text contrast
+ok - dark muted contrast AA
+ok - on-accent contrast AA
+ok - light text contrast
+ok - light muted contrast AA
+ok - contrast black-white is 21
+ALL 319 TESTS PASSED

@@ -272,10 +272,76 @@ public final class TestMain {
                 && Logic.blendArgb(0xFF000000, 0xFFFFFFFF, 5f) == 0xFFFFFFFF,
                 "colour blend clamped, no overshoot");
         check(Logic.MOTION_EXIT_MS < Logic.MOTION_ENTER_MS, "exits faster than entrances");
+        // Animation styles: every style a DIFFERENT motion (curve + transform)
+        check(Logic.ANIM_NAMES.length == 12, "12 animation styles");
+        for (int st = 0; st < 12; st++) {
+            check(Logic.animCurve(st, 0f) == 0f && Logic.animCurve(st, 1f) == 1f,
+                    "anim curve endpoints " + Logic.ANIM_NAMES[st]);
+        }
+        float[] samples = {0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f};
+        for (int a = 0; a < 12; a++) for (int b = a + 1; b < 12; b++) {
+            float maxDiff = 0f;
+            for (float t : samples)
+                maxDiff = Math.max(maxDiff,
+                        Math.abs(Logic.animCurve(a, t) - Logic.animCurve(b, t)));
+            check(maxDiff > 0.02f, "anim curves distinct: "
+                    + Logic.ANIM_NAMES[a] + " vs " + Logic.ANIM_NAMES[b]
+                    + " (" + maxDiff + ")");
+        }
+        // transforms distinct too (direction/scale/rotation/alpha)
+        for (int a = 0; a < 12; a++) for (int b = a + 1; b < 12; b++) {
+            float[] fa = Logic.animFrom(a), fb = Logic.animFrom(b);
+            float d = 0f;
+            for (int i = 0; i < fa.length; i++) d += Math.abs(fa[i] - fb[i]);
+            check(d > 0.01f, "anim transforms distinct: "
+                    + Logic.ANIM_NAMES[a] + " vs " + Logic.ANIM_NAMES[b]);
+        }
+        float maxSpringCurve = 0f, maxBounce = 0f, maxElastic = 0f;
+        for (int i = 0; i <= 100; i++) {
+            maxSpringCurve = Math.max(maxSpringCurve, Logic.animCurve(Logic.ANIM_SPRING, i / 100f));
+            maxBounce = Math.max(maxBounce, Logic.animCurve(Logic.ANIM_BOUNCY, i / 100f));
+            maxElastic = Math.max(maxElastic, Logic.animCurve(Logic.ANIM_ELASTIC, i / 100f));
+        }
+        check(maxSpringCurve > 1.02f && maxSpringCurve < 1.12f, "spring overshoots a little");
+        check(maxBounce <= 1.001f, "bounce never overshoots, lands repeatedly");
+        check(maxElastic > 1.15f, "elastic rings past target");
+        check(Logic.animCurve(Logic.ANIM_BOUNCY, 0.5f) < 0.85f
+                && Logic.animCurve(Logic.ANIM_SMOOTH, 0.5f) > 0.85f,
+                "bounce visibly slower mid-flight than smooth");
+        check(Logic.animFrom(Logic.ANIM_SLIDE)[1] > 40f
+                && Logic.animFrom(Logic.ANIM_FADE)[1] == 0f
+                && Logic.animFrom(Logic.ANIM_FADE)[2] == 0f,
+                "slide moves sideways, fade does not move");
+        check(Logic.animFrom(Logic.ANIM_FLIP)[4] > 40f, "flip tilts in 3D");
+        check(Logic.animFrom(Logic.ANIM_RISE)[2] > 30f, "rise comes from below");
+        check(Logic.animFrom(Logic.ANIM_BOUNCY)[2] < 0f, "bouncy drops from above");
+        check(Logic.animFrom(Logic.ANIM_SCALE)[3] < 0.8f, "scale zooms from small");
+        check(Logic.animFrom(Logic.ANIM_BLUR_FADE)[3] > 1f, "blur fade settles from large");
+        check(Logic.animDurationMs(Logic.ANIM_OFF, 1, 380) == 0, "off = no animation");
+        check(Logic.animDurationMs(Logic.ANIM_MINIMAL, 1, 380)
+                < Logic.animDurationMs(Logic.ANIM_SMOOTH, 1, 380),
+                "minimal shorter than smooth");
+        check(Logic.animDurationMs(Logic.ANIM_BOUNCY, 1, 380)
+                > Logic.animDurationMs(Logic.ANIM_SMOOTH, 1, 380),
+                "bounce gets time to bounce");
+        check(Logic.animDurationMs(Logic.ANIM_SMOOTH, 0, 380)
+                > Logic.animDurationMs(Logic.ANIM_SMOOTH, 1, 380)
+                && Logic.animDurationMs(Logic.ANIM_SMOOTH, 2, 380)
+                < Logic.animDurationMs(Logic.ANIM_SMOOTH, 1, 380),
+                "speed slow > normal > fast");
+        check(!Logic.animStaggers(Logic.ANIM_OFF)
+                && !Logic.animStaggers(Logic.ANIM_FADE)
+                && Logic.animStaggers(Logic.ANIM_SPRING), "stagger by style");
+        check(Logic.clampAnimStyle(-5) == 0 && Logic.clampAnimStyle(99) == 11,
+                "anim style clamped (corrupt backup safe)");
+        check(Logic.animDriftFactor(Logic.ANIM_OFF) == 0f
+                && Logic.animDriftFactor(Logic.ANIM_BOUNCY) > 1f,
+                "background drift follows style");
         check(Logic.validDeviceId(Logic.formatDeviceId(123456)), "device id format valid");
-        check(Logic.formatDeviceId(1).startsWith("ShahriarVPN-"), "device id prefix");
+        check(Logic.formatDeviceId(1).startsWith("Aegis-"), "device id prefix");
+        check(Logic.validDeviceId("ShahriarVPN-7K2P"), "legacy device id kept valid");
         check(!Logic.formatDeviceId(1).equals(Logic.formatDeviceId(2)), "device ids differ per seed");
-        check(!Logic.validDeviceId("ShahriarVPN-0000"), "ambiguous chars rejected in device id");
+        check(!Logic.validDeviceId("Aegis-0000"), "ambiguous chars rejected in device id");
         check(!Logic.validDeviceId(null), "null device id rejected");
         // v1.6.1 guide checklist + video clock
         check(Logic.GUIDE_STEP_COUNT == 13, "guide has 13 steps");
@@ -306,7 +372,15 @@ public final class TestMain {
                 java.util.Arrays.asList("a","b","c"), "b", 3);
         check(rec.equals(java.util.Arrays.asList("b","a","c")), "recent dedup newest first");
         check(Logic.recentUpdated(rec, "d", 3).size() == 3, "recent capped");
-        check(Logic.CHANGELOG.contains("v1.7.0"), "changelog present");
+        check(Logic.CHANGELOG.contains("v1.8.0"), "changelog present");
+        // v1.8.0 design tokens: WCAG contrast of shipped palette pairs
+        check(Logic.contrastRatio(0xFFF4F6FA, 0xFF07090F) > 12, "dark text contrast");
+        check(Logic.contrastRatio(0xFFA3ABC0, 0xFF07090F) >= 4.5, "dark muted contrast AA");
+        check(Logic.contrastRatio(0xFF04120C, 0xFF2EE6A8) >= 4.5, "on-accent contrast AA");
+        check(Logic.contrastRatio(0xFF10131C, 0xFFFFFFFF) > 12, "light text contrast");
+        check(Logic.contrastRatio(0xFF576176, 0xFFFFFFFF) >= 4.5, "light muted contrast AA");
+        check(Math.abs(Logic.contrastRatio(0xFF000000, 0xFFFFFFFF) - 21.0) < 0.1,
+                "contrast black-white is 21");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

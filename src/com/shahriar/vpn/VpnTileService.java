@@ -20,7 +20,7 @@ public final class VpnTileService extends TileService {
         boolean up = state == Logic.UiState.CONNECTED;
         tile.setState(state != Logic.UiState.OFF
                 ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-        tile.setLabel("Shahriar VPN");
+        tile.setLabel("Aegis VPN");
         if (Build.VERSION.SDK_INT >= 29)
             tile.setSubtitle(state == Logic.UiState.CONNECTED ? "Connected"
                     : state == Logic.UiState.RECONNECTING ? "Reconnecting"

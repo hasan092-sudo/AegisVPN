@@ -53,12 +53,12 @@ public final class VpnWidget extends AppWidgetProvider {
         VpnController ctl = VpnController.get(ctx);
         Logic.UiState s = ctl.uiState();
         rv.setTextViewText(R.id.widget_status,
-                s == Logic.UiState.PAUSED ? "Shahriar VPN — Paused"
-                   : s == Logic.UiState.CONNECTED ? "Shahriar VPN — Connected"
-                   : s == Logic.UiState.RECONNECTING ? "Shahriar VPN — Reconnecting"
+                s == Logic.UiState.PAUSED ? "Aegis VPN — Paused"
+                   : s == Logic.UiState.CONNECTED ? "Aegis VPN — Connected"
+                   : s == Logic.UiState.RECONNECTING ? "Aegis VPN — Reconnecting"
                    : s == Logic.UiState.BLOCKED
-                        ? "Shahriar VPN — Blocked by Kill Switch"
-                        : "Shahriar VPN — Off");
+                        ? "Aegis VPN — Blocked by Kill Switch"
+                        : "Aegis VPN — Off");
         rv.setTextViewText(R.id.widget_button,
                 Logic.hasDisconnectRestore(s)
                         ? "Disconnect — restore internet" : "Connect");

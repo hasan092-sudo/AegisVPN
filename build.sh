@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shahriar VPN build: manual javac/aapt2/d8 (same toolchain pattern as Shahriar Downloader)
+# Aegis VPN build: manual javac/aapt2/d8 (same toolchain pattern as Shahriar Downloader)
 set -eo pipefail
 cd "$(dirname "$0")"
 export JAVA_HOME=$HOME/workspace/toolchain/jdk
@@ -7,8 +7,8 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$HOME/workspace/toolchain/android-sdk
 BT=$SDK/build-tools/35.0.0
 AJAR=$SDK/platforms/android-34/android.jar
-VER=1.7.0; CODE=11
-OUT=../ShahriarVPN-v$VER.apk
+VER=1.8.1; CODE=13
+OUT=../AegisVPN-v$VER.apk
 
 rm -rf build && mkdir -p build/classes build/dex build/gen build/aar build/test-classes
 echo "== extract tunnel AAR (arm64 + x86_64) =="
@@ -52,7 +52,7 @@ if [ ! -f "$KEYDIR/shahriar-vpn.keystore" ]; then
   keytool -genkeypair -keystore "$KEYDIR/shahriar-vpn.keystore" -alias shahriar \
     -keyalg RSA -keysize 2048 -validity 10000 \
     -storepass "$PASS" -keypass "$PASS" \
-    -dname "CN=Shahriar Hasan, O=Shahriar VPN" >/dev/null 2>&1
+    -dname "CN=Shahriar Hasan, O=Aegis VPN" >/dev/null 2>&1
   echo "created signing keystore"
 fi
 PASS=$(cat "$KEYDIR/.keystore-pass")

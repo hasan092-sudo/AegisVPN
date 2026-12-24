@@ -603,6 +603,126 @@ public final class Logic {
         t = Math.max(0f, Math.min(1f, t));
         return (float) (1.0 - Math.exp(-6.0 * t) * Math.cos(6.0 * t));
     }
+    // ---- Animation styles: every style is a DIFFERENT motion, not a rename.
+    // Each has its own easing curve AND its own transform (direction/scale/
+    // rotation/alpha), so Smooth vs Spring vs Bouncy vs Slide look visibly
+    // different. Unit tests prove pairwise-distinct curves at sample points.
+    public static final int ANIM_SMOOTH = 0, ANIM_SPRING = 1, ANIM_BOUNCY = 2,
+            ANIM_ELASTIC = 3, ANIM_FADE = 4, ANIM_SLIDE = 5, ANIM_SCALE = 6,
+            ANIM_RISE = 7, ANIM_FLIP = 8, ANIM_BLUR_FADE = 9, ANIM_MINIMAL = 10,
+            ANIM_OFF = 11;
+    public static final String[] ANIM_NAMES = {
+            "Smooth", "Spring", "Bouncy", "Elastic", "Fade", "Slide",
+            "Scale / Zoom", "Rise", "Flip", "Blur fade", "Minimal", "Off"};
+    public static final String[] ANIM_DESCS = {
+            "Soft ease-out glide, slight rise — professional default",
+            "Under-damped spring, overshoots then settles",
+            "Drops in and bounces like a ball landing",
+            "Elastic snap with ringing overshoot",
+            "Alpha only — nothing moves, pure cross-fade",
+            "Slides in from the side, no fade",
+            "Zooms up from small with a back-out pop",
+            "Rises from below while fading in",
+            "Tilts in 3D around the horizontal axis",
+            "Soft-focus fade: slightly large, settles sharp",
+            "Barely-there, very short and quiet",
+            "No animation at all — instant, fastest"};
+    public static int clampAnimStyle(int s) {
+        return Math.max(0, Math.min(ANIM_NAMES.length - 1, s));
+    }
+    /** Easing curve per style. curve(0)=0, curve(1)=1 for every style. */
+    public static float animCurve(int style, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        if (t == 0f || t == 1f) return t;
+        switch (clampAnimStyle(style)) {
+            case ANIM_SPRING: // damped oscillation, ~5% overshoot
+                return (float) (1.0 - Math.exp(-6.0 * t) * Math.cos(6.0 * t));
+            case ANIM_BOUNCY: { // easeOutBounce
+                float n1 = 7.5625f, d1 = 2.75f;
+                if (t < 1f / d1) return n1 * t * t;
+                if (t < 2f / d1) { float u = t - 1.5f / d1; return n1 * u * u + 0.75f; }
+                if (t < 2.5f / d1) { float u = t - 2.25f / d1; return n1 * u * u + 0.9375f; }
+                float u = t - 2.625f / d1; return n1 * u * u + 0.984375f;
+            }
+            case ANIM_ELASTIC: // easeOutElastic, ringing overshoot both sides
+                return (float) (Math.pow(2, -10 * t)
+                        * Math.sin((t * 10 - 0.75) * (2 * Math.PI / 3)) + 1);
+            case ANIM_FADE: // smoothstep S-curve
+                return t * t * (3f - 2f * t);
+            case ANIM_SLIDE: { // easeOutQuint: very fast start, long tail
+                float u = 1f - t; return 1f - u * u * u * u * u;
+            }
+            case ANIM_SCALE: { // easeOutBack: pops past target, comes back
+                float s = 1.4f, u = t - 1f;
+                return 1f + (s + 1f) * u * u * u + s * u * u;
+            }
+            case ANIM_RISE: { // easeOutQuart
+                float u = 1f - t; return 1f - u * u * u * u;
+            }
+            case ANIM_FLIP: // easeInOutCubic: slow-fast-slow tilt
+                return t < 0.5f ? 4f * t * t * t
+                        : 1f - (float) Math.pow(-2f * t + 2f, 3) / 2f;
+            case ANIM_BLUR_FADE: // easeOutExpo: rushes in, feather landing
+                return 1f - (float) Math.pow(2, -10 * t);
+            case ANIM_MINIMAL: // linear, deliberately plain
+                return t;
+            case ANIM_OFF:
+                return 1f;
+            default: // ANIM_SMOOTH easeOutCubic
+                return easeOutCubic(t);
+        }
+    }
+    // Entrance transform per style: {alphaFrom, txDp, tyDp, scaleFrom, rotXDeg}.
+    // tx is multiplied by page direction (+1 forward / -1 back).
+    public static float[] animFrom(int style) {
+        switch (clampAnimStyle(style)) {
+            case ANIM_SPRING:    return new float[]{0f, 0f, 18f, 0.92f, 0f};
+            case ANIM_BOUNCY:    return new float[]{0f, 0f, -34f, 0.96f, 0f};
+            case ANIM_ELASTIC:   return new float[]{0f, 0f, 10f, 0.80f, 0f};
+            case ANIM_FADE:      return new float[]{0f, 0f, 0f, 1f, 0f};
+            case ANIM_SLIDE:     return new float[]{1f, 64f, 0f, 1f, 0f};
+            case ANIM_SCALE:     return new float[]{0f, 0f, 0f, 0.72f, 0f};
+            case ANIM_RISE:      return new float[]{0f, 0f, 42f, 1f, 0f};
+            case ANIM_FLIP:      return new float[]{0f, 0f, 8f, 0.96f, 62f};
+            case ANIM_BLUR_FADE: return new float[]{0f, 0f, 0f, 1.06f, 0f};
+            case ANIM_MINIMAL:   return new float[]{0.35f, 0f, 4f, 1f, 0f};
+            case ANIM_OFF:       return new float[]{1f, 0f, 0f, 1f, 0f};
+            default:             return new float[]{0f, 14f, 12f, 0.985f, 0f};
+        }
+    }
+    /** Duration factor per style (bounce/elastic need time to read). */
+    public static float animDurationFactor(int style) {
+        switch (clampAnimStyle(style)) {
+            case ANIM_BOUNCY: case ANIM_ELASTIC: return 1.55f;
+            case ANIM_SPRING: case ANIM_FLIP: return 1.2f;
+            case ANIM_MINIMAL: return 0.45f;
+            case ANIM_OFF: return 0f;
+            default: return 1f;
+        }
+    }
+    public static boolean animStaggers(int style) {
+        int s = clampAnimStyle(style);
+        return s != ANIM_OFF && s != ANIM_MINIMAL && s != ANIM_FADE;
+    }
+    /** Speed choice: 0 Slow, 1 Normal, 2 Fast -> duration multiplier. */
+    public static float animSpeedFactor(int speed) {
+        return speed <= 0 ? 1.5f : speed >= 2 ? 0.6f : 1f;
+    }
+    public static long animDurationMs(int style, int speed, long baseMs) {
+        if (clampAnimStyle(style) == ANIM_OFF) return 0;
+        return Math.max(1, Math.round(baseMs
+                * animDurationFactor(style) * animSpeedFactor(speed)));
+    }
+    /** Background drift speed per style; still for quiet styles. */
+    public static float animDriftFactor(int style) {
+        switch (clampAnimStyle(style)) {
+            case ANIM_OFF: case ANIM_MINIMAL: case ANIM_FADE: return 0f;
+            case ANIM_BOUNCY: case ANIM_ELASTIC: return 1.8f;
+            case ANIM_SPRING: return 1.3f;
+            default: return 1f;
+        }
+    }
+
     /** Blend two ARGB colours; t clamped. Effects (colour) never overshoot. */
     public static int blendArgb(int a, int b, float t) {
         t = Math.max(0f, Math.min(1f, t));
@@ -617,7 +737,7 @@ public final class Logic {
     // creates/names its OWN free config (configs/keys are never shared).
     private static final String DEVICE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     public static String formatDeviceId(int seed) {
-        StringBuilder sb = new StringBuilder("ShahriarVPN-");
+        StringBuilder sb = new StringBuilder("Aegis-");
         int x = seed;
         for (int i = 0; i < 4; i++) {
             sb.append(DEVICE_ALPHABET.charAt(Math.floorMod(x, DEVICE_ALPHABET.length())));
@@ -626,8 +746,14 @@ public final class Logic {
         return sb.toString();
     }
     public static boolean validDeviceId(String s) {
-        if (s == null || !s.startsWith("ShahriarVPN-") || s.length() != 16) return false;
-        for (int i = 12; i < 16; i++)
+        // New installs: Aegis-XXXX. Legacy ShahriarVPN-XXXX IDs are kept
+        // as-is so an existing phone's config name never changes.
+        if (s == null) return false;
+        int start;
+        if (s.startsWith("Aegis-") && s.length() == 10) start = 6;
+        else if (s.startsWith("ShahriarVPN-") && s.length() == 16) start = 12;
+        else return false;
+        for (int i = start; i < s.length(); i++)
             if (DEVICE_ALPHABET.indexOf(s.charAt(i)) < 0) return false;
         return true;
     }
@@ -698,8 +824,31 @@ public final class Logic {
         while (out.size() > Math.max(1, cap)) out.remove(out.size() - 1);
         return out;
     }
+    /** WCAG contrast ratio between two ARGB colours (alpha ignored). */
+    public static double contrastRatio(int a, int b) {
+        double la = luminance(a), lb = luminance(b);
+        double hi = Math.max(la, lb), lo = Math.min(la, lb);
+        return (hi + 0.05) / (lo + 0.05);
+    }
+    private static double luminance(int c) {
+        double r = channel((c >> 16) & 0xFF), g = channel((c >> 8) & 0xFF),
+               b = channel(c & 0xFF);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    private static double channel(int v) {
+        double x = v / 255.0;
+        return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    }
     public static final String CHANGELOG =
-            "v1.7.0 — Professional rebuild: connection details, server "
+            "v1.8.1 — Animation styles: 12 visibly different motions "
+            + "(Smooth, Spring, Bouncy, Elastic, Fade, Slide, Scale, Rise, "
+            + "Flip, Blur fade, Minimal, Off) with live preview, speed "
+            + "control and stagger toggle, applied everywhere.\n\n"
+            + "v1.8.0 — Aegis VPN: new name and A-shield brand mark. Pro design rebuild after studying Proton/Mullvad/"
+            + "Nord/Windscribe/WG Tunnel: new brand mark, ink-navy layered "
+            + "palette with one mint accent, solid buttons, quiet dotted-map "
+            + "background, floating nav, grouped rows, status colours.\n\n"
+            + "v1.7.0 — Professional rebuild: connection details, server "
             + "sort/filter + recent servers + ping bars, trusted-network "
             + "management, account/device section, diagnostics report, "
             + "changelog, onboarding carousel, QR camera scan, refined "

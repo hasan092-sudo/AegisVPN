@@ -49,7 +49,7 @@ public final class BlackholeService extends VpnService {
         if (tun == null) {
             try {
                 Builder b = new Builder()
-                        .setSession("Shahriar VPN Kill Switch")
+                        .setSession("Aegis VPN Kill Switch")
                         .setMtu(1500)
                         .addAddress("10.255.0.2", 32)
                         .addRoute("0.0.0.0", 0)
@@ -112,7 +112,7 @@ public final class BlackholeService extends VpnService {
                 .setAction(Notify.ACTION_RECONNECT);
         Intent dis = new Intent(this, Notify.ActionReceiver.class)
                 .setAction(Notify.ACTION_DISCONNECT);
-        return nb.setContentTitle("Shahriar VPN — Internet blocked by Kill Switch")
+        return nb.setContentTitle("Aegis VPN — Internet blocked by Kill Switch")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.mipmap.ic_launcher)
