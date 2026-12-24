@@ -73,7 +73,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.0";
+    public static final String VERSION = "1.9.1";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -89,6 +89,7 @@ public final class MainActivity extends Activity {
 
     private FrameLayout content;
     private FrameLayout rootFrame;
+    private LinearLayout mainCol;
     private View guideOverlay;
     private LinearLayout guideStepsBox;
     private TextView guideProgressText;
@@ -235,6 +236,7 @@ public final class MainActivity extends Activity {
         rootFrame = root;
         root.addView(new Ui.BgView(this), new FrameLayout.LayoutParams(-1, -1));
         LinearLayout col = new LinearLayout(this);
+        mainCol = col;
         col.setOrientation(LinearLayout.VERTICAL);
         root.addView(col, new FrameLayout.LayoutParams(-1, -1));
 
@@ -293,6 +295,7 @@ public final class MainActivity extends Activity {
     }
 
     private void selectTab(int idx) {
+        if (guideOverlay != null) hideGuide();
         int prev = tab;
         tab = idx;
         for (int i = 0; i < navItems.size(); i++) {
@@ -1125,11 +1128,7 @@ public final class MainActivity extends Activity {
                 + store.list().size() + "\nNo account, no ads, no tracking — "
                 + "profiles and keys stay only on this phone.",
                 13.5f, Ui.MUTED, false));
-        pillButton(acct, "Copy device ID", false, v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("device id", deviceId()));
-            toast("Copied: " + deviceId());
-        });
+        pillButton(acct, "Copy profile name: " + deviceId(), true, v -> copyDeviceId());
         pillButton(acct, "What's new — changelog", false, v -> showChangelog());
         pillButton(acct, "Diagnostics report — view + share", false, v -> diagnostics());
 
@@ -1426,6 +1425,7 @@ public final class MainActivity extends Activity {
             homeProfiles.addView(emptyState("No server yet",
                     "Get your own free config with the guided setup — "
                     + "this phone's ID is " + deviceId() + "."));
+            deviceIdCard(homeProfiles);
             pillButton(homeProfiles, "Get your free config", true, v -> protonGuide());
             return;
         }
@@ -1443,6 +1443,7 @@ public final class MainActivity extends Activity {
             profileList.addView(emptyState("No servers added",
                     "Import a .conf file, QR image, or paste a config below. "
                     + "Each phone needs its own free config — never share one."));
+            deviceIdCard(profileList);
             pillButton(profileList, "Get your free config (guided setup)",
                     true, v -> protonGuide());
             return;
@@ -1989,7 +1990,7 @@ public final class MainActivity extends Activity {
         Logic.Detected det = Logic.detectServer(conf, filename);
         ProfileStore.Profile dup = findDuplicate(conf);
         final String[] chosenCountry = {det.country};
-        EditText nameIn = styledInput("Profile name", det.suggestedName);
+        EditText nameIn = styledInput("Profile name", Logic.profileNameFor(deviceId(), det, filename));
         TextView countryBtn = tv("", 15, Ui.ACCENT, true);
         countryBtn.setPadding(0, dp(8), 0, dp(8));
         Runnable labelCountry = () -> countryBtn.setText(chosenCountry[0].isEmpty()
@@ -2031,7 +2032,7 @@ public final class MainActivity extends Activity {
                     try {
                         String nm = nameIn.getText().toString().trim();
                         ProfileStore.Profile p = store.add(
-                                nm.isEmpty() ? det.suggestedName : nm,
+                                nm.isEmpty() ? Logic.profileNameFor(deviceId(), det, filename) : nm,
                                 chosenCountry[0], conf);
                         store.setActive(p.id);
                         AppLog.log(this, "Imported " + p.name
@@ -2132,9 +2133,9 @@ public final class MainActivity extends Activity {
                         }
                         try {
                             Logic.Detected det = dets.get(i);
-                            last = store.add(det.suggestedName, det.country, conf);
+                            last = store.add(Logic.profileNameFor(deviceId(), det, name), det.country, conf);
                             imported++;
-                            summary.append("✓ ").append(det.suggestedName)
+                            summary.append("✓ ").append(Logic.profileNameFor(deviceId(), det, name))
                                     .append(" (").append(name).append(")\n");
                         } catch (Exception e) {
                             failed++;
@@ -2417,6 +2418,26 @@ public final class MainActivity extends Activity {
         }
         return id;
     }
+    private void copyDeviceId() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("device id", deviceId()));
+        toast("Copied: " + deviceId() + " — paste it as the config name on Proton");
+    }
+    /** Prominent per-device identity card (Guide/Home/Servers/Settings). */
+    private void deviceIdCard(LinearLayout parent) {
+        LinearLayout c = card(parent);
+        c.addView(tv("THIS PHONE'S OWN PROFILE NAME", 12, Ui.FAINT, true));
+        TextView id = tv(deviceId(), 26, Ui.ACCENT, true);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, -2);
+        ilp.setMargins(0, dp(4), 0, dp(2));
+        c.addView(id, ilp);
+        c.addView(tv("Every phone gets a different ID. On Proton's site, "
+                + "paste this exact name in the config name box — the app "
+                + "cannot type into Proton's website for you, so Copy makes "
+                + "it one paste. Imported profiles are auto-named with it.",
+                13, Ui.MUTED, false));
+        pillButton(c, "Copy profile name: " + deviceId(), true, v -> copyDeviceId());
+    }
     private void openUrl(String url) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
         catch (Exception e) { toast("Could not open browser: " + e.getMessage()); }
@@ -2447,6 +2468,14 @@ public final class MainActivity extends Activity {
     private void showGuide() {
         if (guideOverlay != null || rootFrame == null) return;
         FrameLayout overlay = new FrameLayout(this);
+        // v1.9.1: sub-screen fully replaces the tab screen — opaque base,
+        // touches consumed, underlying column hidden so nothing bleeds
+        // through in any animation style (Flip/Slide included).
+        overlay.setBackgroundColor(Ui.BG);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+        overlay.setElevation(dp(24));
+        overlay.setContentDescription("Config Guide");
         overlay.addView(new Ui.BgView(this), new FrameLayout.LayoutParams(-1, -1));
         LinearLayout[] holder = new LinearLayout[1];
         ScrollView scroll = pageScroll(holder);
@@ -2469,6 +2498,7 @@ public final class MainActivity extends Activity {
         titles.addView(tv("This phone's ID: " + deviceId(), 13, Ui.MUTED, false));
         head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        deviceIdCard(root);
         sectionTitle(root, "WATCH — INSIDE THE APP, OFFLINE");
         LinearLayout vids = card(root);
         pillButton(vids, "▶  Config video — get your free config (1:29)", true,
@@ -2508,6 +2538,7 @@ public final class MainActivity extends Activity {
         root.addView(foot, flp);
 
         guideOverlay = overlay;
+        if (mainCol != null) mainCol.setVisibility(View.INVISIBLE);
         rootFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         renderGuideSteps();
         if (Ui.animOn(this)) Ui.animateEnter(overlay, Logic.MOTION_PAGE_MS, 0, 1);
@@ -2518,8 +2549,10 @@ public final class MainActivity extends Activity {
         View overlay = guideOverlay;
         guideOverlay = null;
         guideStepsBox = null;
-        Ui.animateExit(overlay, Logic.MOTION_EXIT_MS,
-                () -> rootFrame.removeView(overlay));
+        Ui.animateExit(overlay, Logic.MOTION_EXIT_MS, () -> {
+            rootFrame.removeView(overlay);
+            if (mainCol != null && guideOverlay == null) mainCol.setVisibility(View.VISIBLE);
+        });
     }
 
     private void renderGuideSteps() {
@@ -2544,7 +2577,7 @@ public final class MainActivity extends Activity {
              "Why?"},
             {"Platform Android, name it " + id,
              "Copy this phone's ID and use it as the config name.",
-             "Copy ID"},
+             "Copy name + open Proton"},
             {"VPN Accelerator ON, Port forwarding OFF",
              "Accelerator helps speed. Port forwarding is paid, not needed.",
              "Show me"},
@@ -2640,7 +2673,8 @@ public final class MainActivity extends Activity {
                         getSystemService(CLIPBOARD_SERVICE);
                 if (cm != null) cm.setPrimaryClip(
                         ClipData.newPlainText("device id", deviceId()));
-                toast("Copied: " + deviceId() + " — paste it as the config name");
+                copyDeviceId();
+                openUrl("https://account.protonvpn.com/downloads");
                 setGuideDone(step, true);
                 break;
             }

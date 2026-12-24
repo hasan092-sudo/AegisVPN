@@ -399,6 +399,19 @@ public final class TestMain {
         check(Logic.validDeviceId("ShahriarVPN-7K2P"), "legacy device id kept valid");
         check(!Logic.formatDeviceId(1).equals(Logic.formatDeviceId(2)), "device ids differ per seed");
         check(!Logic.validDeviceId("Aegis-0000"), "ambiguous chars rejected in device id");
+        // v1.9.1 device ID: 6-char new, legacy kept, seeds distinct
+        check(Logic.formatDeviceId(123456789).length() == 12
+                && Logic.validDeviceId(Logic.formatDeviceId(123456789)), "new device id Aegis-XXXXXX valid");
+        check(Logic.validDeviceId("Aegis-TMQY"), "existing 4-char id still valid (persisted)");
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (int i = 0; i < 5000; i++) ids.add(Logic.formatDeviceId(i * 2654435761L == 0 ? i : (int)(i * 2654435761L)));
+        check(ids.size() > 4900, "device id seeds near-unique: " + ids.size());
+        Logic.Detected detSg = Logic.detectServer(
+                "[Peer]\nEndpoint = sg-free-01.protonvpn.net:51820\n", "proton.conf");
+        check(Logic.profileNameFor("Aegis-TMQY", detSg, "proton.conf")
+                .startsWith("Aegis-TMQY · Singapore"), "generic import auto-named with device id + country");
+        check(Logic.profileNameFor("Aegis-TMQY", detSg, "My Office Link.conf")
+                .equals("My Office Link"), "custom filename respected");
         check(!Logic.validDeviceId(null), "null device id rejected");
         // v1.6.1 guide checklist + video clock
         check(Logic.GUIDE_STEP_COUNT == 13, "guide has 13 steps");
@@ -430,6 +443,12 @@ public final class TestMain {
         check(rec.equals(java.util.Arrays.asList("b","a","c")), "recent dedup newest first");
         check(Logic.recentUpdated(rec, "d", 3).size() == 3, "recent capped");
         check(Logic.CHANGELOG.contains("v1.8.0"), "changelog present");
+        check(Logic.CHANGELOG.contains("v1.9.1"), "changelog v1.9.1 guide overlap fix");
+        // v1.9.1: every palette base colour fully opaque (overlay bleed guard)
+        boolean allOpaque = true;
+        for (int[][] st : Logic.UI_PALETTES) for (int[] v : st)
+            for (int col : v) if ((col >>> 24) != 0xFF) allOpaque = false;
+        check(allOpaque, "all UI palette colours opaque");
         // v1.8.0 design tokens: WCAG contrast of shipped palette pairs
         check(Logic.contrastRatio(0xFFF4F6FA, 0xFF07090F) > 12, "dark text contrast");
         check(Logic.contrastRatio(0xFFA3ABC0, 0xFF07090F) >= 4.5, "dark muted contrast AA");

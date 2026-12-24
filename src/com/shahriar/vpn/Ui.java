@@ -130,10 +130,15 @@ public final class Ui {
         v.setScaleX(1f); v.setScaleY(1f); v.setRotationX(0f);
     }
     /** Entrance in the chosen style. dir: +1 forward, -1 back, 0 neutral. */
+    private static void cancelTracked(View v) {
+        Object t = v.getTag();
+        if (t instanceof ValueAnimator) ((ValueAnimator) t).cancel();
+        v.setTag(null);
+    }
     public static void animateEnter(View v, long baseMs, long delayMs, int dir) {
         Context c = v.getContext();
         int style = effectiveStyle(c);
-        v.animate().cancel();
+        v.animate().cancel(); cancelTracked(v);
         if (style == Logic.ANIM_OFF) { resetTransform(v); return; }
         final float[] f = Logic.animFrom(style);
         final float density = v.getResources().getDisplayMetrics().density;
@@ -148,12 +153,15 @@ public final class Ui {
         });
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator an) {
+                if (v.getTag() == a) v.setTag(null);
                 resetTransform(v);
             }
             @Override public void onAnimationCancel(android.animation.Animator an) {
+                if (v.getTag() == a) v.setTag(null);
                 resetTransform(v);
             }
         });
+        v.setTag(a);
         v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View x) { }
             @Override public void onViewDetachedFromWindow(View x) {
@@ -167,8 +175,8 @@ public final class Ui {
     public static void animateExit(View v, long baseMs, Runnable end) {
         Context c = v.getContext();
         int style = effectiveStyle(c);
-        v.animate().cancel();
-        if (style == Logic.ANIM_OFF) { if (end != null) end.run(); return; }
+        v.animate().cancel(); cancelTracked(v);
+        if (style == Logic.ANIM_OFF) { resetTransform(v); if (end != null) end.run(); return; }
         final float[] f = Logic.animFrom(style);
         final float density = v.getResources().getDisplayMetrics().density;
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
@@ -177,11 +185,18 @@ public final class Ui {
             float curve = Logic.animCurve(style, (Float) an.getAnimatedValue());
             applyFrom(v, f, curve, 1, density);
         });
+        final boolean[] done = {false};
+        Runnable finish = () -> {
+            if (done[0]) return; done[0] = true;
+            if (v.getTag() == a) v.setTag(null);
+            resetTransform(v);
+            if (end != null) end.run();
+        };
         a.addListener(new android.animation.AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(android.animation.Animator an) {
-                if (end != null) end.run();
-            }
+            @Override public void onAnimationEnd(android.animation.Animator an) { finish.run(); }
+            @Override public void onAnimationCancel(android.animation.Animator an) { finish.run(); }
         });
+        v.setTag(a);
         a.start();
     }
 
@@ -363,8 +378,13 @@ public final class Ui {
             dots = new float[out.size()];
             for (int i = 0; i < out.size(); i++) dots[i] = out.get(i);
         }
+        @Override public boolean isOpaque() { return true; }
         @Override protected void onDraw(Canvas cv) {
             int w = getWidth(), h = getHeight();
+            // v1.9.1: dot/glow drawing leaves paint alpha low; without this
+            // reset the base gradient rect is translucent on later frames
+            // and the screen underneath bleeds through (guide overlay bug).
+            p.setAlpha(255); p.setColor(0xFFFFFFFF);
             if (w != cachedW || h != cachedH) buildDots(w, h);
             p.setShader(new LinearGradient(0, 0, w * 0.4f, h, BG2, BG, Shader.TileMode.CLAMP));
             p.setStyle(Paint.Style.FILL);
@@ -390,6 +410,7 @@ public final class Ui {
                 }
             }
             // vignette: depth without loudness
+            p.setAlpha(255);
             p.setShader(new RadialGradient(w / 2f, h * 0.42f, Math.max(w, h) * 0.85f,
                     Color.TRANSPARENT,
                     Color.argb(dark ? 70 : 26, 0, 0, 0), Shader.TileMode.CLAMP));

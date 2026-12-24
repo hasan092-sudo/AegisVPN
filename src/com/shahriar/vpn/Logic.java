@@ -908,8 +908,8 @@ public final class Logic {
     private static final String DEVICE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     public static String formatDeviceId(int seed) {
         StringBuilder sb = new StringBuilder("Aegis-");
-        int x = seed;
-        for (int i = 0; i < 4; i++) {
+        long x = seed & 0xFFFFFFFFL;
+        for (int i = 0; i < 6; i++) {
             sb.append(DEVICE_ALPHABET.charAt(Math.floorMod(x, DEVICE_ALPHABET.length())));
             x /= DEVICE_ALPHABET.length();
         }
@@ -920,12 +920,30 @@ public final class Logic {
         // as-is so an existing phone's config name never changes.
         if (s == null) return false;
         int start;
-        if (s.startsWith("Aegis-") && s.length() == 10) start = 6;
+        if (s.startsWith("Aegis-") && (s.length() == 10 || s.length() == 12)) start = 6;
         else if (s.startsWith("ShahriarVPN-") && s.length() == 16) start = 12;
         else return false;
         for (int i = start; i < s.length(); i++)
             if (DEVICE_ALPHABET.indexOf(s.charAt(i)) < 0) return false;
         return true;
+    }
+
+    /** Imported profile name: generic names become "<DeviceID> · Country
+     *  · SERVER" so each phone's profiles are visibly its own. A filename
+     *  already carrying this phone's ID, or a meaningful custom name, is
+     *  respected (ID still prefixed when missing from a generic name). */
+    public static String profileNameFor(String deviceId, Detected det, String filename) {
+        String base = det == null ? "My VPN" : det.suggestedName;
+        String file = filename == null ? "" : filename.replaceAll("(?i)\\.conf$", "").trim();
+        String low = file.toLowerCase(java.util.Locale.ROOT);
+        boolean generic = file.isEmpty() || low.matches(
+                ".*(wireguard|proton|config|my[-_ ]?vpn|server|wg[-_0-9]*|vpn).*")
+                || (det != null && !det.serverLabel.isEmpty()
+                    && low.replace('-', ' ').contains(det.serverLabel.toLowerCase(java.util.Locale.ROOT).replace('-', ' ').replace("#", "")))
+                || low.matches("[a-z]{2}[-_ ]?(free)?[-_ #]?\\d+");
+        if (!generic && file.length() >= 3) return file;
+        if (deviceId == null || deviceId.isEmpty()) return base;
+        return base.startsWith(deviceId) ? base : deviceId + " · " + base;
     }
 
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
@@ -995,7 +1013,11 @@ public final class Logic {
         return out;
     }
     public static final String CHANGELOG =
-            "v1.9.0 — UI design styles: 12 distinct looks (Aegis, Midnight, "
+            "v1.9.1 — Fixed Config Guide overlapping the Servers screen: "
+            + "sub-screens now fully replace the tab screen (opaque, no "
+            + "bleed-through in any animation style), background paint "
+            + "alpha leak fixed, transitions cancel cleanly.\n\n"
+            + "v1.9.0 — UI design styles: 12 distinct looks (Aegis, Midnight, "
             + "Emerald, Violet, Ocean, Sunset, Rose, Mono, Glass, Solid, "
             + "Neon, Paper) with live preview, accent colour picker + custom "
             + "HSV, corner radius, glass opacity, font size, density, "

@@ -504,6 +504,11 @@ ok - device id prefix
 ok - legacy device id kept valid
 ok - device ids differ per seed
 ok - ambiguous chars rejected in device id
+ok - new device id Aegis-XXXXXX valid
+ok - existing 4-char id still valid (persisted)
+ok - device id seeds near-unique: 5000
+ok - generic import auto-named with device id + country
+ok - custom filename respected
 ok - null device id rejected
 ok - guide has 13 steps
 ok - guide count clamps stray bits
@@ -519,10 +524,12 @@ ok - endpoint mask edge cases
 ok - recent dedup newest first
 ok - recent capped
 ok - changelog present
+ok - changelog v1.9.1 guide overlap fix
+ok - all UI palette colours opaque
 ok - dark text contrast
 ok - dark muted contrast AA
 ok - on-accent contrast AA
 ok - light text contrast
 ok - light muted contrast AA
 ok - contrast black-white is 21
-ALL 527 TESTS PASSED
+ALL 534 TESTS PASSED
