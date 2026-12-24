@@ -457,6 +457,68 @@ public final class TestMain {
         check(Logic.contrastRatio(0xFF576176, 0xFFFFFFFF) >= 4.5, "light muted contrast AA");
         check(Math.abs(Logic.contrastRatio(0xFF000000, 0xFFFFFFFF) - 21.0) < 0.1,
                 "contrast black-white is 21");
+
+        // v1.9.2 update system decisions
+        long now = 1_800_000_000_000L;
+        check(Logic.updateDecision("1.9.2","v1.9.2","","",0,now,false,false)==Logic.UPDATE_NONE,
+                "same version no update");
+        check(Logic.updateDecision("1.9.2","v1.9.1","","",0,now,false,false)==Logic.UPDATE_NONE,
+                "older release no update");
+        check(Logic.updateDecision("1.9.2","v1.10.0","","",0,now,false,false)==Logic.UPDATE_SHOW_BOX,
+                "newer shows big box (1.10 > 1.9 numeric)");
+        check(Logic.updateDecision("1.9.2","v2.0.0","v2.0.0","",0,now,false,false)==Logic.UPDATE_SKIPPED,
+                "skipped version no auto box");
+        check(Logic.updateDecision("1.9.2","v2.0.0","v2.0.0","",0,now,true,false)==Logic.UPDATE_SHOW_BOX,
+                "manual check overrides skip");
+        check(Logic.updateDecision("1.9.2","v2.0.0","","",0,now,false,true)==Logic.UPDATE_NOTIFY,
+                "background notifies new version");
+        check(Logic.updateDecision("1.9.2","v2.0.0","","v2.0.0",now-3600_000L,now,false,true)==Logic.UPDATE_NONE,
+                "background no spam same version same day");
+        check(Logic.updateDecision("1.9.2","v2.0.0","","v2.0.0",now-25*3600_000L,now,false,true)==Logic.UPDATE_NOTIFY,
+                "background re-notifies after a day");
+        check(Logic.updateDecision("1.9.2","v2.0.0","v2.0.0","",0,now,false,true)==Logic.UPDATE_SKIPPED,
+                "background respects skip");
+        check(Logic.updateDecision("1.9.2","","","",0,now,false,false)==Logic.UPDATE_NONE
+                && Logic.updateDecision("1.9.2",null,"","",0,now,false,true)==Logic.UPDATE_NONE,
+                "empty tag no update");
+        check(Logic.pickApkAsset(new String[]{"notes.txt","other.apk","AegisVPN-v2.0.0.apk"})==2,
+                "apk asset prefers AegisVPN");
+        check(Logic.pickApkAsset(new String[]{"x.zip"})==-1
+                && Logic.pickApkAsset(null)==-1, "no apk asset -1");
+        check(Logic.formatUpdateBytes(17*1048576L).equals("17.0 MB")
+                && Logic.formatUpdateBytes(0).equals("unknown size"), "format bytes");
+        check(Logic.extractSha256("SHA-256: ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789")
+                .equals("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
+                "sha256 extracted from notes");
+        check(Logic.extractSha256("no hash here").isEmpty()
+                && Logic.extractSha256(null).isEmpty(), "no hash empty");
+        check(Logic.updateCheckDue(0,now) && !Logic.updateCheckDue(now-3600_000L,now)
+                && Logic.updateCheckDue(now-7*3600_000L,now), "launch check throttle 6h");
+        // v1.9.2 central style engine
+        check(Logic.DEFAULT_ANIM_STYLE==Logic.ANIM_SMOOTH && Logic.DEFAULT_UI_STYLE==0,
+                "pinned defaults Smooth + Aegis");
+        boolean effectsClamped=true, transformSettles=true, transformStarts=true;
+        for(int st=0;st<Logic.ANIM_NAMES.length;st++){
+            for(float t=0;t<=1.001f;t+=0.05f){
+                float e=Logic.effectsCurve(st,t);
+                if(e<0f||e>1f) effectsClamped=false;
+            }
+            float[] end=Logic.animTransformAt(st,1f,1);
+            if(Math.abs(end[0]-1f)>0.001f||Math.abs(end[1])>0.001f
+                    ||Math.abs(end[2])>0.001f||Math.abs(end[3]-1f)>0.001f
+                    ||Math.abs(end[4])>0.001f) transformSettles=false;
+            float[] start=Logic.animTransformAt(st,0f,1);
+            float[] from=Logic.animFrom(st);
+            if(Math.abs(start[0]-from[0])>0.001f||Math.abs(start[1]-from[1])>0.001f
+                    ||Math.abs(start[2]-from[2])>0.001f
+                    ||Math.abs(start[3]-from[3])>0.001f) transformStarts=false;
+        }
+        check(effectsClamped,"effects curve never overshoots (colour/alpha/toggle)");
+        check(transformSettles,"every style transform settles to identity");
+        check(transformStarts,"preview transform = actual entrance transform");
+        float[] back=Logic.animTransformAt(Logic.ANIM_SLIDE,0f,-1);
+        check(back[1]<0,"slide direction flips for back navigation");
+        check(Logic.CHANGELOG.contains("v1.9.2"),"changelog v1.9.2");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

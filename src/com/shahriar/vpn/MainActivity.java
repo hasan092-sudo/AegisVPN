@@ -73,7 +73,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.1";
+    public static final String VERSION = "1.9.2";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -157,6 +157,7 @@ public final class MainActivity extends Activity {
         ctl.setListener(() -> ui.post(() -> { connecting = false; refresh(); }));
         WifiMonitorService.sync(this);
         buildShell();
+        UpdateChecker.schedule(this);
         lockPending = prefs.getBoolean("app_lock", false);
         handleIntent(getIntent());
         if (settings.screenshotProtect())
@@ -166,6 +167,8 @@ public final class MainActivity extends Activity {
         maybeAppLock();
         if (!prefs.getBoolean("onboarded", false) && !lockPending)
             ui.postDelayed(this::showOnboarding, 1200);
+        else if (!lockPending)
+            ui.postDelayed(() -> maybeAutoUpdateCheck(false), 1600);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -185,6 +188,8 @@ public final class MainActivity extends Activity {
         if ("profiles".equals(t)) selectTab(1);
         else if ("tools".equals(t)) selectTab(2);
         else if ("settings".equals(t)) selectTab(3);
+        if (intent.getBooleanExtra("show_update", false))
+            ui.postDelayed(() -> maybeAutoUpdateCheck(true), 600);
         if (intent.getBooleanExtra("connect", false)) {
             // Never auto-connect before app-lock unlock (exported activity:
             // any app could otherwise trigger a connect via explicit intent).
@@ -270,7 +275,10 @@ public final class MainActivity extends Activity {
         navLp.setMargins(dp(16), dp(4), dp(16), dp(14));
         col.addView(navBar, navLp);
         setContentView(root);
-        selectTab(0);
+        int restoreTab = prefs.getInt("restore_tab", -1);
+        boolean restored = restoreTab >= 0;
+        if (restored) prefs.edit().remove("restore_tab").apply();
+        selectTab(restored ? Math.max(0, Math.min(3, restoreTab)) : 0);
         // brief identity splash, fades out
         LinearLayout splash = new LinearLayout(this);
         splash.setOrientation(LinearLayout.VERTICAL);
@@ -283,7 +291,7 @@ public final class MainActivity extends Activity {
         snp.setMargins(0, dp(16), 0, 0);
         splash.addView(splashName, snp);
         root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
-        if (!Ui.animOn(this)) {
+        if (restored || !Ui.animOn(this)) {
             root.removeView(splash);
         } else {
             Ui.animateEnter(splash.getChildAt(0), 420, 0, 1);
@@ -294,6 +302,13 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Recreate for appearance changes without losing the user's tab
+     *  (and without replaying the splash). */
+    private void recreateKeepingTab() {
+        prefs.edit().putInt("restore_tab", tab).apply();
+        recreate();
+    }
+
     private void selectTab(int idx) {
         if (guideOverlay != null) hideGuide();
         int prev = tab;
@@ -301,8 +316,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < navItems.size(); i++) {
             LinearLayout item = (LinearLayout) navItems.get(i);
             boolean sel = i == idx;
-            item.setBackground(sel ? Ui.rounded(this,
-                    Ui.dark ? 0xFF1B2233 : 0xFFE4F5EE, 18) : null);
+            item.setBackground(sel ? Ui.rounded(this, Ui.CARD2, 18) : null);
             ((Ui.IconView) item.getChildAt(0)).setColor(sel ? Ui.ACCENT : Ui.MUTED);
             TextView label = (TextView) item.getChildAt(1);
             label.setTextColor(sel ? Ui.TEXT : Ui.MUTED);
@@ -1114,9 +1128,9 @@ public final class MainActivity extends Activity {
         switchRow(more, Ui.IconView.BOLT, "Battery saver mode",
                 "Stops background drift, slower refresh — VPN stays protected",
                 settings.batterySaver(), on -> {
-                    settings.setBatterySaver(on);
+                    settings.setBatterySaver(on); Ui.reloadMotion(this);
                     toast("Battery saver " + (on ? "ON" : "OFF"));
-                    recreate();
+                    recreateKeepingTab();
                 });
         pillButton(more, "Protocol & security — how Aegis protects you", false,
                 v -> protocolInfo());
@@ -1155,7 +1169,7 @@ public final class MainActivity extends Activity {
                 false, v -> choiceDialog("Corner radius",
                         new String[]{"Sharp", "Default", "Round", "Pill"},
                         settings.cornerRadius(),
-                        which -> { settings.setCornerRadius(which); recreate(); }));
+                        which -> { settings.setCornerRadius(which); recreateKeepingTab(); }));
         pillButton(look, "Glass opacity: " + (settings.glassOpacity() < 0
                 ? "Style default" : Math.round(settings.glassOpacity() * 100f / 255f) + "%"),
                 false, v -> showGlassOpacity());
@@ -1164,12 +1178,12 @@ public final class MainActivity extends Activity {
                 false, v -> choiceDialog("Font size",
                         new String[]{"Small", "Normal", "Large", "Extra large"},
                         settings.fontScale(),
-                        which -> { settings.setFontScale(which); recreate(); }));
+                        which -> { settings.setFontScale(which); recreateKeepingTab(); }));
         pillButton(look, "Density: "
                 + new String[]{"Comfortable", "Compact"}[settings.density()],
                 false, v -> choiceDialog("Density",
                         new String[]{"Comfortable", "Compact"}, settings.density(),
-                        which -> { settings.setDensity(which); recreate(); }));
+                        which -> { settings.setDensity(which); recreateKeepingTab(); }));
         divider(look);
         pillButton(look, "Animation style: "
                 + Logic.ANIM_NAMES[settings.animStyle()], false,
@@ -1178,21 +1192,21 @@ public final class MainActivity extends Activity {
                 + new String[]{"Slow", "Normal", "Fast"}[settings.animSpeed()],
                 false, v -> choiceDialog("Animation speed",
                         new String[]{"Slow", "Normal", "Fast"}, settings.animSpeed(),
-                        which -> { settings.setAnimSpeed(which); selectTab(3); }));
+                        which -> { settings.setAnimSpeed(which); Ui.reloadMotion(this); selectTab(3); }));
         pillButton(look, "Background drift: "
                 + new String[]{"Slow", "Normal", "Fast"}[settings.driftSpeed()],
                 false, v -> choiceDialog("Background drift speed",
                         new String[]{"Slow", "Normal", "Fast"}, settings.driftSpeed(),
-                        which -> { settings.setDriftSpeed(which); recreate(); }));
+                        which -> { settings.setDriftSpeed(which); recreateKeepingTab(); }));
         pillButton(look, "Press effect: "
                 + new String[]{"Follow animation style", "None", "Scale", "Fade"}[settings.pressEffect()],
                 false, v -> choiceDialog("Press effect",
                         new String[]{"Follow animation style", "None", "Scale", "Fade"},
                         settings.pressEffect(),
-                        which -> { settings.setPressEffect(which); selectTab(3); }));
+                        which -> { settings.setPressEffect(which); Ui.reloadMotion(this); selectTab(3); }));
         switchRow(look, Ui.IconView.BOLT, "Stagger cards",
                 "Cards enter one after another (where the style uses it)",
-                settings.animStagger(), on -> settings.setAnimStagger(on));
+                settings.animStagger(), on -> { settings.setAnimStagger(on); Ui.reloadMotion(this); });
         divider(look);
         switchRow(look, Ui.IconView.BOLT, "Haptic feedback", "Small vibration on taps",
                 settings.haptics(), on -> settings.setHaptics(on));
@@ -1202,6 +1216,23 @@ public final class MainActivity extends Activity {
                         new String[]{"Light", "Normal", "Strong"},
                         settings.hapticStrength(),
                         which -> { settings.setHapticStrength(which); haptic(v); selectTab(3); }));
+
+        divider(look);
+        pillButton(look, "Reset appearance — Smooth + Aegis default", false, v -> {
+            settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
+            settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
+            settings.setAccentCustom(0);
+            settings.setCornerRadius(1);
+            settings.setGlassOpacity(-1);
+            settings.setFontScale(1);
+            settings.setDensity(0);
+            settings.setAnimSpeed(1);
+            settings.setPressEffect(0);
+            settings.setAnimStagger(true);
+            Ui.reloadMotion(this);
+            toast("Appearance reset — Smooth + Aegis");
+            recreateKeepingTab();
+        });
 
         sectionTitle(root, "APP");
         LinearLayout app = card(root);
@@ -1240,7 +1271,7 @@ public final class MainActivity extends Activity {
                         .setSingleChoiceItems(themes, prefs.getInt("theme", 0), (d, which) -> {
                             prefs.edit().putInt("theme", which).apply();
                             d.dismiss();
-                            recreate();
+                            recreateKeepingTab();
                         }).show());
         pillButton(app, "Android VPN settings — Always-on + Block", false, v -> {
             try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
@@ -1258,7 +1289,20 @@ public final class MainActivity extends Activity {
         pillButton(app, "Export encrypted backup (password)", false,
                 v -> exportEncryptedBackup());
         pillButton(app, "Import settings backup", false, v -> pickFile("application/json", REQ_BACKUP));
-        pillButton(app, "Check for updates", false, v -> checkUpdate());
+        divider(app);
+        switchRow(app, Ui.IconView.BOLT, "Update notifications",
+                "Daily background check — told as soon as a new version is published",
+                UpdateChecker.notificationsOn(this), on -> {
+                    UpdateChecker.setNotificationsOn(this, on);
+                    if (on && Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{
+                                Manifest.permission.POST_NOTIFICATIONS}, 6);
+                    }
+                    toast("Update notifications " + (on ? "ON" : "OFF"));
+                });
+        pillButton(app, "Check for updates now", false, v -> checkUpdate());
         pillButton(app, "Get your free config (guided setup)", false, v -> protonGuide());
         TextView devId = tv("This phone's ID: " + deviceId()
                 + "\nEach phone gets its own ID and its own free config. "
@@ -3077,6 +3121,7 @@ public final class MainActivity extends Activity {
             + ",\"haptic_strength\":" + settings.hapticStrength()
             + ",\"battery_saver\":" + settings.batterySaver()
             + ",\"data_limit_pause\":" + settings.dataLimitPause()
+            + ",\"update_notifications\":" + UpdateChecker.notificationsOn(this)
             + ",\"killswitch\":" + ctl.isKillSwitchOn() + "}";
     }
     private void exportBackup() {
@@ -3134,10 +3179,13 @@ public final class MainActivity extends Activity {
             settings.setHapticStrength(o.optInt("haptic_strength", 1));
             settings.setBatterySaver(o.optBoolean("battery_saver", false));
             settings.setDataLimitPause(o.optBoolean("data_limit_pause", false));
+            UpdateChecker.setNotificationsOn(this,
+                    o.optBoolean("update_notifications", true));
+            Ui.reloadMotion(this);
             WifiMonitorService.sync(this);
             AppLog.log(this, "Settings backup imported");
             toast("Settings imported — profiles untouched. Reconnect to apply.");
-            selectTab(3);
+            recreateKeepingTab(); // imported styles/theme apply everywhere
         } catch (Exception e) { toast("Import failed: " + e.getMessage()); }
     }
 
@@ -3162,6 +3210,7 @@ public final class MainActivity extends Activity {
     /** UI design style picker: tap a style, preview repaints instantly in
      *  that palette/surface; Done applies it everywhere. */
     private void showUiStyles() {
+        final int originalStyle = settings.uiStyle();
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -3270,8 +3319,11 @@ public final class MainActivity extends Activity {
                     ? Ui.outlined(this, Ui.CARD2, 14) : null);
         }
         AlertDialog d = dialog().setTitle("UI design style").setView(scroll)
-                .setPositiveButton("Apply everywhere", (dd, w) -> recreate())
-                .setNegativeButton("Cancel", null).create();
+                .setPositiveButton("Apply everywhere", (dd, w) -> recreateKeepingTab())
+                .setNegativeButton("Cancel", (dd, w) -> {
+                    settings.setUiStyle(originalStyle); // Cancel really cancels
+                }).create();
+        d.setOnCancelListener(dd -> settings.setUiStyle(originalStyle));
         d.show();
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
@@ -3280,6 +3332,7 @@ public final class MainActivity extends Activity {
 
     /** Accent colour: preset swatches + custom HSV sliders, live preview. */
     private void showAccentPicker() {
+        final int originalAccent = settings.accentCustom();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(18), dp(10), dp(18), dp(8));
@@ -3346,8 +3399,10 @@ public final class MainActivity extends Activity {
             box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         }
         AlertDialog d = dialog().setTitle("Accent colour").setView(box)
-                .setPositiveButton("Apply everywhere", (dd, w) -> recreate())
-                .setNegativeButton("Cancel", null).create();
+                .setPositiveButton("Apply everywhere", (dd, w) -> recreateKeepingTab())
+                .setNegativeButton("Cancel", (dd, w) ->
+                        settings.setAccentCustom(originalAccent)).create();
+        d.setOnCancelListener(dd -> settings.setAccentCustom(originalAccent));
         d.show();
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
@@ -3355,6 +3410,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showGlassOpacity() {
+        final int originalGlass = settings.glassOpacity();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(18), dp(10), dp(18), dp(8));
@@ -3393,11 +3449,13 @@ public final class MainActivity extends Activity {
         });
         box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         AlertDialog d = dialog().setTitle("Glass opacity").setView(box)
-                .setPositiveButton("Apply everywhere", (dd, w) -> recreate())
+                .setPositiveButton("Apply everywhere", (dd, w) -> recreateKeepingTab())
                 .setNeutralButton("Style default", (dd, w) -> {
-                    settings.setGlassOpacity(-1); recreate();
+                    settings.setGlassOpacity(-1); recreateKeepingTab();
                 })
-                .setNegativeButton("Cancel", null).create();
+                .setNegativeButton("Cancel", (dd, w) ->
+                        settings.setGlassOpacity(originalGlass)).create();
+        d.setOnCancelListener(dd -> settings.setGlassOpacity(originalGlass));
         d.show();
         paint.run();
     }
@@ -3405,6 +3463,7 @@ public final class MainActivity extends Activity {
     /** Animation style picker: every style moves differently — tap one and
      *  the preview cards replay in that exact motion. */
     private void showAnimationStyles() {
+        final int originalAnim = settings.animStyle();
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -3464,6 +3523,7 @@ public final class MainActivity extends Activity {
             row.setOnClickListener(v -> {
                 haptic(v);
                 settings.setAnimStyle(idx);
+                Ui.reloadMotion(this); // preview = actual, everywhere at once
                 for (int j = 0; j < rows.length; j++) {
                     boolean sel = j == idx;
                     rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
@@ -3488,7 +3548,16 @@ public final class MainActivity extends Activity {
             rows[j].setBackground(sel ? Ui.outlined(this, Ui.CARD2, 14) : null);
         }
         AlertDialog d = dialog().setTitle("Animation style").setView(scroll)
-                .setPositiveButton("Done", (dd, w) -> selectTab(3)).create();
+                .setPositiveButton("Done", (dd, w) -> selectTab(3))
+                .setNegativeButton("Cancel", (dd, w) -> {
+                    settings.setAnimStyle(originalAnim);
+                    Ui.reloadMotion(this);
+                    selectTab(3);
+                }).create();
+        d.setOnCancelListener(dd -> {
+            settings.setAnimStyle(originalAnim);
+            Ui.reloadMotion(this);
+        });
         d.show();
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(),
@@ -3631,38 +3700,171 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Cancel", null).show();
     }
 
+    // ---- Update system v1.9.2: big box on launch, in-app download ----
+    private boolean updateBoxShowing = false;
+
+    /** Manual check (Settings): always answers, even if version skipped. */
     private void checkUpdate() {
         toast("Checking GitHub for updates…");
         Executors.newSingleThreadExecutor().execute(() -> {
-            String msg; String url = null;
-            try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
-                    "https://api.github.com/repos/hasan092-sudo/AegisVPN/releases/latest").openConnection();
-                c.setRequestProperty("Accept", "application/vnd.github+json");
-                c.setConnectTimeout(8000); c.setReadTimeout(8000);
-                StringBuilder sb = new StringBuilder();
-                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line; while ((line = r.readLine()) != null) sb.append(line);
-                }
-                org.json.JSONObject o = new org.json.JSONObject(sb.toString());
-                String tag = o.optString("tag_name", "");
-                url = o.optString("html_url", null);
-                msg = Logic.compareVersions(tag, VERSION) > 0
-                    ? "Update available: " + tag + " (you have v" + VERSION + ")"
-                    : "You are on the latest version (v" + VERSION + ").";
-            } catch (Exception e) { msg = "Update check failed — check internet/VPN and retry. (" + e.getMessage() + ")"; }
-            String fmsg = msg, furl = url;
+            UpdateChecker.Release rel = UpdateChecker.fetch(this);
             ui.post(() -> {
-                AlertDialog.Builder b = dialog().setTitle("Updates").setMessage(fmsg)
-                        .setPositiveButton("OK", null);
-                if (furl != null && fmsg.startsWith("Update"))
-                    b.setNeutralButton("Open release", (d, w) -> {
-                        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(furl))); }
-                        catch (Exception e) { toast(e.getMessage()); } });
-                b.show();
+                if (isFinishing() || isDestroyed()) return;
+                if (rel == null) {
+                    dialog().setTitle("Updates")
+                            .setMessage("Update check failed — check internet/VPN "
+                                    + "and retry.")
+                            .setPositiveButton("OK", null).show();
+                    return;
+                }
+                int decision = Logic.updateDecision(VERSION, rel.tag,
+                        UpdateChecker.skippedTag(this), "", 0,
+                        System.currentTimeMillis(), true, false);
+                if (decision == Logic.UPDATE_SHOW_BOX) showUpdateBox(rel);
+                else dialog().setTitle("Updates")
+                        .setMessage("You are on the latest version (v" + VERSION + ").")
+                        .setPositiveButton("OK", null).show();
             });
         });
     }
+
+    /** Launch/notification check: throttled, silent on failure, big box
+     *  when a newer (not skipped) version exists. */
+    private void maybeAutoUpdateCheck(boolean fromNotification) {
+        if (lockPending || updateBoxShowing) return;
+        if (!fromNotification && !Logic.updateCheckDue(
+                UpdateChecker.lastCheckMs(this), System.currentTimeMillis()))
+            return;
+        Executors.newSingleThreadExecutor().execute(() -> {
+            UpdateChecker.Release rel = UpdateChecker.fetch(this);
+            if (rel == null) return;
+            int decision = Logic.updateDecision(VERSION, rel.tag,
+                    UpdateChecker.skippedTag(this), "", 0,
+                    System.currentTimeMillis(), fromNotification, false);
+            if (decision == Logic.UPDATE_SHOW_BOX)
+                ui.post(() -> {
+                    if (!isFinishing() && !isDestroyed() && !lockPending)
+                        showUpdateBox(rel);
+                });
+        });
+    }
+
+    /** The BIG update box: version, size, changelog, Update now / Later /
+     *  Skip this version. */
+    private void showUpdateBox(UpdateChecker.Release rel) {
+        if (updateBoxShowing) return;
+        updateBoxShowing = true;
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(10), dp(22), dp(6));
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        Ui.LogoView logo = new Ui.LogoView(this);
+        box.addView(logo, new LinearLayout.LayoutParams(dp(76), dp(76)));
+        TextView title = tv("Update available", 24, Ui.TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.setMargins(0, dp(12), 0, 0);
+        box.addView(title, tlp);
+        TextView sub = tv("Aegis VPN " + rel.tag + "  •  you have v" + VERSION
+                + (rel.apkSize > 0 ? "\nDownload size: " + Logic.formatUpdateBytes(rel.apkSize) : ""),
+                15, Ui.ACCENT, true);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub);
+        String notes = rel.body == null ? "" : rel.body.trim();
+        if (notes.length() > 1600) notes = notes.substring(0, 1600) + "…";
+        TextView body = tv(notes.isEmpty()
+                ? "A new version was published. Your profiles and settings stay."
+                : notes, 14, Ui.MUTED, false);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.setMargins(0, dp(14), 0, dp(6));
+        box.addView(body, blp);
+        scroll.addView(box);
+        AlertDialog.Builder b = dialog().setView(scroll)
+                .setPositiveButton(rel.hasApk() ? "Update now" : "Open release",
+                        (d, w) -> {
+                            if (rel.hasApk()) startUpdateDownload(rel);
+                            else {
+                                try { startActivity(new Intent(Intent.ACTION_VIEW,
+                                        Uri.parse(rel.pageUrl))); }
+                                catch (Exception e) { toast(e.getMessage()); }
+                            }
+                        })
+                .setNeutralButton("Later", null)
+                .setNegativeButton("Skip this version", (d, w) -> {
+                    UpdateChecker.skip(this, rel.tag);
+                    toast("Skipped " + rel.tag + " — manual check still shows it");
+                });
+        AlertDialog d = b.create();
+        d.setOnDismissListener(dd -> updateBoxShowing = false);
+        d.show();
+        if (d.getWindow() != null) {
+            d.getWindow().setLayout(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.92),
+                    android.view.WindowManager.LayoutParams.WRAP_CONTENT);
+            Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
+        }
+        Ui.animateEnter(logo, Logic.MOTION_ENTER_MS, 0, 1);
+    }
+
+    private void startUpdateDownload(UpdateChecker.Release rel) {
+        if (!UpdateChecker.canInstall(this)) {
+            dialog().setTitle("Allow installing updates")
+                    .setMessage("Android needs your permission for Aegis VPN to "
+                            + "install its own update. Tap Allow, turn on "
+                            + "\"Allow from this source\", come back and tap "
+                            + "Update now again — the download is kept.")
+                    .setPositiveButton("Allow", (d, w) -> {
+                        try { startActivity(
+                                UpdateChecker.installPermissionIntent(this)); }
+                        catch (Exception e) { toast(e.getMessage()); }
+                    })
+                    .setNegativeButton("Later", null).show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(14), dp(22), dp(8));
+        TextView label = tv("Downloading Aegis VPN " + rel.tag + "…", 15, Ui.TEXT, true);
+        box.addView(label);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+        plp.setMargins(0, dp(14), 0, dp(6));
+        box.addView(bar, plp);
+        TextView pct = tv("0%", 13, Ui.MUTED, false);
+        box.addView(pct);
+        AlertDialog d = dialog().setTitle("Updating").setView(box)
+                .setNegativeButton("Cancel", (dd, w) -> UpdateChecker.cancelDownload())
+                .setCancelable(false).create();
+        d.show();
+        Executors.newSingleThreadExecutor().execute(() -> {
+            java.io.File apk = UpdateChecker.download(this, rel, (done, total) ->
+                    ui.post(() -> {
+                        int pc = total > 0 ? (int) (done * 100 / total) : 0;
+                        bar.setProgress(pc);
+                        pct.setText(pc + "%  •  " + Logic.formatUpdateBytes(done)
+                                + " / " + Logic.formatUpdateBytes(total));
+                    }));
+            ui.post(() -> {
+                if (d.isShowing()) d.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                if (apk == null) {
+                    dialog().setTitle("Download failed")
+                            .setMessage("The update could not be downloaded or "
+                                    + "did not verify. Check internet/VPN and retry.")
+                            .setPositiveButton("Retry", (dd, w) -> startUpdateDownload(rel))
+                            .setNegativeButton("Later", null).show();
+                    return;
+                }
+                toast("Downloaded — opening installer");
+                try { startActivity(UpdateChecker.installIntent(this, apk)); }
+                catch (Exception e) { toast("Installer failed: " + e.getMessage()); }
+            });
+        });
+    }
+
     private void showOnboarding() { onboardingPage(0); }
 
     private void onboardingPage(int page) {

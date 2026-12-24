@@ -1012,7 +1012,87 @@ public final class Logic {
         while (out.size() > Math.max(1, cap)) out.remove(out.size() - 1);
         return out;
     }
+
+    // ---- v1.9.2 central style engine + update system (pure, tested) ----
+    public static final int DEFAULT_ANIM_STYLE = ANIM_SMOOTH;
+    public static final int DEFAULT_UI_STYLE = 0; // Aegis
+    /** Effects (colour/alpha/toggle) curve: style flavour, never overshoots
+     *  past 0..1 — spatial overshoot on alpha/colour looks broken. */
+    public static float effectsCurve(int style, float t) {
+        return Math.max(0f, Math.min(1f, animCurve(style, t)));
+    }
+    /** Full entrance transform at progress t: {alpha, txDp, tyDp, scale, rotX}.
+     *  Single source of truth — preview and every screen use this. */
+    public static float[] animTransformAt(int style, float t, int dir) {
+        float[] f = animFrom(style);
+        float k = 1f - animCurve(style, t); // remaining fraction
+        int d = dir == 0 ? 1 : dir;
+        return new float[]{
+            Math.max(0f, Math.min(1f, 1f - (1f - f[0]) * k)),
+            f[1] * d * k, f[2] * k,
+            1f - (1f - f[3]) * k, f[4] * k};
+    }
+    public static final int UPDATE_NONE = 0, UPDATE_SHOW_BOX = 1,
+            UPDATE_NOTIFY = 2, UPDATE_SKIPPED = 3;
+    /** Decide what an update check does. Manual check always shows the box
+     *  for a newer version (even if skipped); auto launch shows the box
+     *  unless that version was skipped; background notifies at most once
+     *  per version per day and never for a skipped version. */
+    public static int updateDecision(String current, String latestTag,
+            String skippedTag, String lastNotifiedTag, long lastNotifiedMs,
+            long nowMs, boolean manual, boolean background) {
+        if (latestTag == null || latestTag.trim().isEmpty()) return UPDATE_NONE;
+        if (compareVersions(latestTag, current) <= 0) return UPDATE_NONE;
+        boolean skipped = latestTag.equals(skippedTag);
+        if (background) {
+            if (skipped) return UPDATE_SKIPPED;
+            if (latestTag.equals(lastNotifiedTag)
+                    && nowMs - lastNotifiedMs < 24L * 3600_000L)
+                return UPDATE_NONE;
+            return UPDATE_NOTIFY;
+        }
+        if (skipped && !manual) return UPDATE_SKIPPED;
+        return UPDATE_SHOW_BOX;
+    }
+    /** Pick the APK asset from a GitHub release: prefer AegisVPN-*.apk,
+     *  else any .apk; -1 when none. */
+    public static int pickApkAsset(String[] names) {
+        if (names == null) return -1;
+        int any = -1;
+        for (int i = 0; i < names.length; i++) {
+            String n = names[i] == null ? "" : names[i].toLowerCase(Locale.ROOT);
+            if (!n.endsWith(".apk")) continue;
+            if (n.startsWith("aegisvpn")) return i;
+            if (any < 0) any = i;
+        }
+        return any;
+    }
+    public static String formatUpdateBytes(long b) {
+        if (b <= 0) return "unknown size";
+        if (b < 1024) return b + " B";
+        if (b < 1024 * 1024) return String.format(Locale.US, "%.0f KB", b / 1024.0);
+        return String.format(Locale.US, "%.1f MB", b / 1048576.0);
+    }
+    /** SHA-256 hex mentioned in release notes, or "" — used to verify the
+     *  downloaded APK before offering install. */
+    public static String extractSha256(String body) {
+        if (body == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)\\b[0-9a-f]{64}\\b").matcher(body);
+        return m.find() ? m.group().toLowerCase(Locale.ROOT) : "";
+    }
+    /** Auto launch check throttle: at most every 6 hours. */
+    public static boolean updateCheckDue(long lastCheckMs, long nowMs) {
+        return lastCheckMs <= 0 || nowMs - lastCheckMs >= 6L * 3600_000L;
+    }
     public static final String CHANGELOG =
+            "v1.9.2 — Animation/UI styles fixed system-wide (one central "
+            + "motion+theme engine, Smooth + Aegis pinned defaults, "
+            + "preview = actual, Cancel really cancels, style changes "
+            + "keep your tab). Update system: big update box on launch, "
+            + "in-app download + install, daily background check with "
+            + "notification — every installed phone gets told.\n\n"
+            +
             "v1.9.1 — Fixed Config Guide overlapping the Servers screen: "
             + "sub-screens now fully replace the tab screen (opaque, no "
             + "bleed-through in any animation style), background paint "

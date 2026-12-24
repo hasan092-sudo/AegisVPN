@@ -33,6 +33,16 @@ public final class Ui {
     public static int BG, BG2, CARD, CARD2, STROKE, TEXT, MUTED, FAINT,
             ACCENT, ACCENT2, DANGER, AMBER, ON_ACCENT, NAV_BG;
 
+    // Central motion state: loaded once in init(), refreshed by reload()
+    // when a picker changes it. Every screen reads THIS, never prefs
+    // directly, so one style change applies everywhere at once and no
+    // per-screen override can fight another.
+    public static int motionStyle = Logic.DEFAULT_ANIM_STYLE;
+    public static int motionSpeed = 1;
+    public static int pressEffect = 0;
+    public static boolean motionStagger = true;
+    public static int driftSpeed = 1;
+    public static boolean batterySaver = false;
     public static float radiusFactor = 1f;
     public static float fontScale = 1f;
     public static float densityFactor = 1f;
@@ -66,6 +76,19 @@ public final class Ui {
         float[] fontFactors = {0.9f, 1f, 1.12f, 1.25f};
         fontScale = fontFactors[Math.max(0, Math.min(3, prefs.getInt("font_scale", 1)))];
         densityFactor = prefs.getInt("density", 0) == 1 ? 0.88f : 1f;
+        reloadMotion(ctx);
+    }
+    /** Refresh central motion state from prefs (call after any picker). */
+    public static void reloadMotion(Context ctx) {
+        android.content.SharedPreferences prefs = ctx.getSharedPreferences(
+                "shahriar_vpn", Context.MODE_PRIVATE);
+        motionStyle = Logic.clampAnimStyle(
+                prefs.getInt("anim_style", Logic.DEFAULT_ANIM_STYLE));
+        motionSpeed = Math.max(0, Math.min(2, prefs.getInt("anim_speed", 1)));
+        pressEffect = Math.max(0, Math.min(3, prefs.getInt("press_effect", 0)));
+        motionStagger = prefs.getBoolean("anim_stagger", true);
+        driftSpeed = Math.max(0, Math.min(2, prefs.getInt("drift_speed", 1)));
+        batterySaver = prefs.getBoolean("battery_saver", false);
     }
     static int withAlpha(int color, int alpha) {
         return (alpha << 24) | (color & 0xFFFFFF);
@@ -91,14 +114,8 @@ public final class Ui {
     // ---- Animation style engine (v1.8.1): user-chosen style drives every
     // animation in the app. Each style has its own curve + transform
     // (Logic.animCurve / animFrom), so styles look visibly different.
-    public static int animStyle(Context c) {
-        return Logic.clampAnimStyle(c.getSharedPreferences("shahriar_vpn",
-                Context.MODE_PRIVATE).getInt("anim_style", Logic.ANIM_SMOOTH));
-    }
-    public static int animSpeed(Context c) {
-        return Math.max(0, Math.min(2, c.getSharedPreferences("shahriar_vpn",
-                Context.MODE_PRIVATE).getInt("anim_speed", 1)));
-    }
+    public static int animStyle(Context c) { return motionStyle; }
+    public static int animSpeed(Context c) { return motionSpeed; }
     /** Effective style: system Remove-animations always wins (forces Off). */
     public static int effectiveStyle(Context c) {
         return reducedMotion(c) ? Logic.ANIM_OFF : animStyle(c);
@@ -114,16 +131,21 @@ public final class Ui {
         final int s = effectiveStyle(c);
         return t -> Logic.animCurve(s, t);
     }
+    /** Colour/alpha/toggle interpolator: style flavour, clamped 0..1. */
+    public static android.view.animation.Interpolator effectsInterp(Context c) {
+        final int s = effectiveStyle(c);
+        return t -> Logic.effectsCurve(s, t);
+    }
     private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
-    private static void applyFrom(View v, float[] f, float k, int dir, float density) {
-        // k = remaining fraction (1 at start, 0 settled, negative on overshoot)
-        v.setAlpha(clamp01(1f - (1f - f[0]) * k));
-        v.setTranslationX(f[1] * density * dir * k);
-        v.setTranslationY(f[2] * density * k);
-        float sc = 1f - (1f - f[3]) * k;
-        v.setScaleX(sc); v.setScaleY(sc);
-        v.setRotationX(f[4] * k);
-        if (f[4] != 0f) v.setCameraDistance(9000f * density);
+    private static void applyTransform(View v, int style, float t, int dir,
+                                       float density) {
+        float[] tr = Logic.animTransformAt(style, t, dir);
+        v.setAlpha(tr[0]);
+        v.setTranslationX(tr[1] * density);
+        v.setTranslationY(tr[2] * density);
+        v.setScaleX(tr[3]); v.setScaleY(tr[3]);
+        v.setRotationX(tr[4]);
+        if (tr[4] != 0f) v.setCameraDistance(9000f * density);
     }
     private static void resetTransform(View v) {
         v.setAlpha(1f); v.setTranslationX(0f); v.setTranslationY(0f);
@@ -140,17 +162,14 @@ public final class Ui {
         int style = effectiveStyle(c);
         v.animate().cancel(); cancelTracked(v);
         if (style == Logic.ANIM_OFF) { resetTransform(v); return; }
-        final float[] f = Logic.animFrom(style);
         final float density = v.getResources().getDisplayMetrics().density;
         final int d = dir == 0 ? 1 : dir;
-        applyFrom(v, f, 1f, d, density);
+        applyTransform(v, style, 0f, d, density);
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(dur(c, baseMs));
         a.setStartDelay(delayMs);
-        a.addUpdateListener(an -> {
-            float curve = Logic.animCurve(style, (Float) an.getAnimatedValue());
-            applyFrom(v, f, 1f - curve, d, density);
-        });
+        a.addUpdateListener(an -> applyTransform(v, style,
+                (Float) an.getAnimatedValue(), d, density));
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator an) {
                 if (v.getTag() == a) v.setTag(null);
@@ -177,14 +196,12 @@ public final class Ui {
         int style = effectiveStyle(c);
         v.animate().cancel(); cancelTracked(v);
         if (style == Logic.ANIM_OFF) { resetTransform(v); if (end != null) end.run(); return; }
-        final float[] f = Logic.animFrom(style);
         final float density = v.getResources().getDisplayMetrics().density;
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(dur(c, baseMs));
-        a.addUpdateListener(an -> {
-            float curve = Logic.animCurve(style, (Float) an.getAnimatedValue());
-            applyFrom(v, f, curve, 1, density);
-        });
+        // Exit = entrance transform played backwards along the same curve.
+        a.addUpdateListener(an -> applyTransform(v, style,
+                1f - (Float) an.getAnimatedValue(), 1, density));
         final boolean[] done = {false};
         Runnable finish = () -> {
             if (done[0]) return; done[0] = true;
@@ -203,13 +220,12 @@ public final class Ui {
     /** Press feedback in the chosen style: each style presses differently. */
     public static void pressFeedback(View v) {
         Context c = v.getContext();
-        int press = c.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
-                .getInt("press_effect", 0); // 0 follow style, 1 none, 2 scale, 3 fade
+        int press = pressEffect; // 0 follow style, 1 none, 2 scale, 3 fade
         if (press == 1) return;
         int style = press == 2 ? Logic.ANIM_SCALE
                 : press == 3 ? Logic.ANIM_FADE : effectiveStyle(c);
         if (style == Logic.ANIM_OFF || style == Logic.ANIM_MINIMAL) return;
-        v.animate().cancel();
+        v.animate().cancel(); cancelTracked(v);
         float density = v.getResources().getDisplayMetrics().density;
         // compress phase, then release along the style's own curve
         Runnable release = () -> {
@@ -229,9 +245,15 @@ public final class Ui {
             });
             a.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator an) {
+                    if (v.getTag() == a) v.setTag(null);
+                    resetTransform(v);
+                }
+                @Override public void onAnimationCancel(android.animation.Animator an) {
+                    if (v.getTag() == a) v.setTag(null);
                     resetTransform(v);
                 }
             });
+            v.setTag(a);
             a.start();
         };
         switch (style) {
@@ -273,14 +295,17 @@ public final class Ui {
         Context c = root.getContext();
         int style = effectiveStyle(c);
         if (style == Logic.ANIM_OFF) return;
-        boolean stagger = Logic.animStaggers(style) && c.getSharedPreferences(
-                "shahriar_vpn", Context.MODE_PRIVATE).getBoolean("anim_stagger", true);
-        int n = Math.min(root.getChildCount(), 14);
-        for (int i = 0; i < n; i++) {
+        boolean stagger = Logic.animStaggers(style) && motionStagger;
+        int shown = 0;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View child = root.getChildAt(i);
+            if (child.getVisibility() == View.GONE) continue;
             long delay = stagger
-                    ? Math.round(Logic.staggerDelayMs(i) * Logic.animSpeedFactor(animSpeed(c)))
+                    ? Math.round(Logic.staggerDelayMs(shown)
+                            * Logic.animSpeedFactor(animSpeed(c)))
                     : 0;
-            animateEnter(root.getChildAt(i), Logic.MOTION_ENTER_MS, delay, 1);
+            animateEnter(child, Logic.MOTION_ENTER_MS, delay, 1);
+            shown++;
         }
     }
 
@@ -343,12 +368,8 @@ public final class Ui {
         private final Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float[] dots; // x,y,alpha triples, rebuilt on size change
         private int cachedW = -1, cachedH = -1;
-        private final boolean still;
         public BgView(Context c) {
             super(c);
-            still = !animOn(c) || Logic.animDriftFactor(animStyle(c)) == 0f
-                    || c.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
-                            .getBoolean("battery_saver", false);
             band.setStyle(Paint.Style.STROKE);
             band.setStrokeCap(Paint.Cap.ROUND);
         }
@@ -390,12 +411,13 @@ public final class Ui {
             p.setStyle(Paint.Style.FILL);
             cv.drawRect(0, 0, w, h, p);
             p.setShader(null);
+            boolean still = !animOn(getContext())
+                    || Logic.animDriftFactor(animStyle(getContext())) == 0f
+                    || batterySaver;
             if (!still) {
                 float[] driftFactors = {0.45f, 1f, 2.1f};
-                int ds = Math.max(0, Math.min(2, getContext().getSharedPreferences(
-                        "shahriar_vpn", Context.MODE_PRIVATE).getInt("drift_speed", 1)));
                 phase += 0.008f * Logic.animDriftFactor(animStyle(getContext()))
-                        * driftFactors[ds];
+                        * driftFactors[driftSpeed];
             }
             float ax = (float) Math.sin(phase) * w * 0.08f;
             float ay = (float) Math.cos(phase * 0.8f) * h * 0.025f;
@@ -491,7 +513,7 @@ public final class Ui {
             if (!animOn(getContext())) { shownColor = to; invalidate(); return; }
             morph = ValueAnimator.ofFloat(0f, 1f);
             morph.setDuration(dur(getContext(), Logic.MOTION_PAGE_MS));
-            morph.setInterpolator(styleInterp(getContext()));
+            morph.setInterpolator(effectsInterp(getContext()));
             morph.addUpdateListener(a -> {
                 shownColor = Logic.blendArgb(from, to, (Float) a.getAnimatedValue());
                 invalidate();
@@ -549,8 +571,7 @@ public final class Ui {
             // glass disc + S-shield mark (no power glyph)
             p.setStyle(Paint.Style.FILL);
             p.setShader(new LinearGradient(cx, cy - discR, cx, cy + discR,
-                    dark ? 0xFF151827 : 0xFFFFFFFF, dark ? 0xFF0B0D17 : 0xFFEFF1F8,
-                    Shader.TileMode.CLAMP));
+                    CARD2, CARD, Shader.TileMode.CLAMP));
             cv.drawCircle(cx, cy, discR, p);
             p.setShader(null);
             p.setStyle(Paint.Style.STROKE);
@@ -746,8 +767,8 @@ public final class Ui {
             android.animation.ValueAnimator a =
                     android.animation.ValueAnimator.ofFloat(from, to);
             a.setDuration(dur(getContext(), Logic.MOTION_MICRO_MS));
-            a.setInterpolator(styleInterp(getContext()));
-            a.addUpdateListener(an -> { t = (Float) an.getAnimatedValue(); invalidate(); });
+            a.setInterpolator(effectsInterp(getContext()));
+            a.addUpdateListener(an -> { t = Math.max(0f, Math.min(1f, (Float) an.getAnimatedValue())); invalidate(); });
             a.start();
             if (notify && listener != null) listener.onToggle(on);
         }
@@ -758,7 +779,7 @@ public final class Ui {
         @Override protected void onDraw(Canvas cv) {
             float w = getWidth(), h = getHeight();
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            int off = dark ? 0xFF2A2F45 : 0xFFD5DAEA;
+            int off = CARD2;
             int col = blend(off, ACCENT, t);
             p.setColor(col);
             cv.drawRoundRect(new RectF(0, 0, w, h), h / 2f, h / 2f, p);
@@ -790,7 +811,7 @@ public final class Ui {
                 ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
                 a.setDuration(dur(getContext(), Logic.MOTION_ENTER_MS));
                 a.addUpdateListener(an -> {
-                    grow = Logic.animCurve(style, (Float) an.getAnimatedValue());
+                    grow = Logic.effectsCurve(style, (Float) an.getAnimatedValue());
                     invalidate();
                 });
                 a.start();

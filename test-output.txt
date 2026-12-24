@@ -532,4 +532,26 @@ ok - on-accent contrast AA
 ok - light text contrast
 ok - light muted contrast AA
 ok - contrast black-white is 21
-ALL 534 TESTS PASSED
+ok - same version no update
+ok - older release no update
+ok - newer shows big box (1.10 > 1.9 numeric)
+ok - skipped version no auto box
+ok - manual check overrides skip
+ok - background notifies new version
+ok - background no spam same version same day
+ok - background re-notifies after a day
+ok - background respects skip
+ok - empty tag no update
+ok - apk asset prefers AegisVPN
+ok - no apk asset -1
+ok - format bytes
+ok - sha256 extracted from notes
+ok - no hash empty
+ok - launch check throttle 6h
+ok - pinned defaults Smooth + Aegis
+ok - effects curve never overshoots (colour/alpha/toggle)
+ok - every style transform settles to identity
+ok - preview transform = actual entrance transform
+ok - slide direction flips for back navigation
+ok - changelog v1.9.2
+ALL 556 TESTS PASSED
