@@ -65,13 +65,13 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.5.0 — bug-audit fix: swipe-away survival + speed.
+ * Shahriar VPN v1.5.1 — second adversarial audit fix: swipe-away survival + speed.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8;
-    public static final String VERSION = "1.5.0";
+    public static final String VERSION = "1.5.1";
     private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -113,6 +113,8 @@ public final class MainActivity extends Activity {
     private final Set<String> selectedIds = new HashSet<>();
     private LinearLayout batchBar;
     private long lastUnlockMs = 0;
+    private boolean lockPending = false;
+    private boolean pendingConnect = false;
 
     @Override protected void onCreate(Bundle saved) {
         Ui.init(this);
@@ -132,20 +134,28 @@ public final class MainActivity extends Activity {
             }
         }
         ctl.setListener(() -> ui.post(() -> { connecting = false; refresh(); }));
+        WifiMonitorService.sync(this);
         buildShell();
+        lockPending = prefs.getBoolean("app_lock", false);
         handleIntent(getIntent());
         if (settings.screenshotProtect())
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         refresh();
         startPolling();
         maybeAppLock();
-        if (!prefs.getBoolean("onboarded", false))
+        if (!prefs.getBoolean("onboarded", false) && !lockPending)
             ui.postDelayed(this::showOnboarding, 1200);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        int tmo = settings.appLockTimeoutMin();
+        if (prefs.getBoolean("app_lock", false)
+                && (tmo == 0 || lastUnlockMs == 0
+                    || System.currentTimeMillis() - lastUnlockMs > tmo * 60000L))
+            lockPending = true;
         handleIntent(intent);
+        if (lockPending) maybeAppLock();
     }
 
     private void handleIntent(Intent intent) {
@@ -154,14 +164,24 @@ public final class MainActivity extends Activity {
         if ("profiles".equals(t)) selectTab(1);
         else if ("tools".equals(t)) selectTab(2);
         else if ("settings".equals(t)) selectTab(3);
-        if (intent.getBooleanExtra("connect", false)) ui.postDelayed(this::onConnectTap, 400);
+        if (intent.getBooleanExtra("connect", false)) {
+            // Never auto-connect before app-lock unlock (exported activity:
+            // any app could otherwise trigger a connect via explicit intent).
+            if (lockPending) pendingConnect = true;
+            else ui.postDelayed(this::onConnectTap, 400);
+        }
     }
 
     @Override protected void onResume() {
         super.onResume(); refresh(); startPolling();
         int tmo = settings.appLockTimeoutMin();
-        if (tmo > 0 && lastUnlockMs > 0
-                && System.currentTimeMillis() - lastUnlockMs > tmo * 60000L) maybeAppLock();
+        if (prefs.getBoolean("app_lock", false) && !lockPending
+                && (tmo == 0 && lastUnlockMs > 0
+                    || tmo > 0 && lastUnlockMs > 0
+                    && System.currentTimeMillis() - lastUnlockMs > tmo * 60000L)) {
+            lockPending = true;
+            maybeAppLock();
+        }
     }
     @Override protected void onPause() {
         lastUnlockMs = System.currentTimeMillis(); polling = false; pollGeneration++; super.onPause();
@@ -172,7 +192,11 @@ public final class MainActivity extends Activity {
     private void maybeAppLock() {
         if (!prefs.getBoolean("app_lock", false)) return;
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-        if (km == null || !km.isDeviceSecure()) return;
+        if (km == null || !km.isDeviceSecure()) {
+            lockPending = false;
+            toast("App lock is ON but phone has no PIN/fingerprint — set one in Android Settings");
+            return;
+        }
         Intent i = km.createConfirmDeviceCredentialIntent(
                 "Unlock Shahriar VPN", "Confirm it's you to open the app");
         if (i != null) startActivityForResult(i, REQ_LOCK);
@@ -369,7 +393,7 @@ public final class MainActivity extends Activity {
     }
 
     private AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, R.style.AppDialog);
+        return new AlertDialog.Builder(this, Ui.dark ? R.style.AppDialog : R.style.AppDialogLight);
     }
 
     private EditText styledInput(String hint, String value) {
@@ -612,7 +636,15 @@ public final class MainActivity extends Activity {
             if (selectMode) {
                 if (!selectedIds.remove(p.id)) selectedIds.add(p.id);
                 refresh();
-            } else { store.setActive(p.id); refresh(); }
+            } else {
+                store.setActive(p.id);
+                if ((ctl.isTunnelUp() || ctl.isBlocked())
+                        && !p.id.equals(ctl.currentProfileId())) {
+                    toast("Switching to " + p.name + "…");
+                    ctl.connect(p);
+                }
+                refresh();
+            }
         });
         row.setOnLongClickListener(v -> {
             if (selectMode) {
@@ -807,21 +839,21 @@ public final class MainActivity extends Activity {
                                     toast("DNS saved — applies on next connect");
                                 }).show());
         TextView mtuBtn = pillButton(set,
-                "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "profile default"),
+                "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "auto 1420"),
                 false, v -> numberDialog("MTU (0 = auto 1420; use 1280 only if pages stall)",
                         settings.mtu(), val -> {
                             settings.setMtu(val);
                             ((TextView) v).setText("MTU: "
-                                    + (val > 0 ? val : "profile default"));
+                                    + (val > 0 ? val : "auto 1420"));
                         }));
         TextView kaBtn = pillButton(set, "Persistent keepalive: "
-                + (settings.keepalive() > 0 ? settings.keepalive() + "s" : "profile default"),
+                + (settings.keepalive() > 0 ? settings.keepalive() + "s" : "auto 25s"),
                 false, v -> numberDialog(
                         "Persistent keepalive seconds (0 = profile default, typical 25)",
                         settings.keepalive(), val -> {
                             settings.setKeepalive(val);
                             ((TextView) v).setText("Persistent keepalive: "
-                                    + (val > 0 ? val + "s" : "profile default"));
+                                    + (val > 0 ? val + "s" : "auto 25s"));
                         }));
         switchRow(set, Ui.IconView.GAUGE, "Auto MTU (1420 — faster)",
                 "Avoids fragmentation blackholes on mobile/PPPoE paths",
@@ -878,7 +910,7 @@ public final class MainActivity extends Activity {
             Set<String> s = settings.trustedSsids();
             s.add(ssid);
             settings.setTrustedSsids(s);
-            AppLog.log(this, "Trusted Wi-Fi added: " + ssid);
+            AppLog.log(this, "Trusted Wi-Fi added");
             toast("Trusted: " + ssid);
             refreshWifiStatus();
         });
@@ -940,7 +972,7 @@ public final class MainActivity extends Activity {
         divider(more);
         pillButton(more, "Custom DNS: " + (settings.customDns().isEmpty() ? "off" : settings.customDns()), false, v -> customDnsDialog((TextView) v));
         pillButton(more, "Data-usage alert: " + (settings.dataAlertMb() > 0 ? settings.dataAlertMb() + " MB" : "off"), false, v ->
-                numberDialog("Alert after total VPN data (MB, 0 = off)", settings.dataAlertMb(), val -> {
+                numberDialog("Alert after VPN data today (MB, 0 = off)", settings.dataAlertMb(), val -> {
                     settings.setDataAlertMb(val);
                     ((TextView) v).setText("Data-usage alert: " + (val > 0 ? val + " MB" : "off"));
                 }));
@@ -977,7 +1009,7 @@ public final class MainActivity extends Activity {
                 });
         divider(app);
         String[] themes = {"System (premium dark default)", "Dark", "Light"};
-        int themeIdx = prefs.getInt("theme", 0);
+        int themeIdx = Math.max(0, Math.min(2, prefs.getInt("theme", 0)));
         pillButton(app, "Theme: " + themes[themeIdx], false, v ->
                 dialog().setTitle("Theme")
                         .setSingleChoiceItems(themes, prefs.getInt("theme", 0), (d, which) -> {
@@ -1116,17 +1148,7 @@ public final class MainActivity extends Activity {
         }
         if (profileList != null && tab == 1) renderProfileList(active);
         if (graph != null && tab == 2) refreshUsage();
-        Notify.update(this,
-                ctl.health() == VpnController.HEALTH_CONNECTED ? "Shahriar VPN — Connected"
-                        : ctl.health() == VpnController.HEALTH_STALE
-                            ? "Shahriar VPN — Reconnecting"
-                        : blocked ? "Shahriar VPN — Blocked by Kill Switch"
-                        : "Shahriar VPN — Off",
-                up && active != null ? active.name + "  •  tap to open"
-                        : blocked ? "Internet blocked on purpose so your real IP "
-                                + "never leaks. Reconnect, or Disconnect to restore."
-                        : "Tap Connect to protect your connection",
-                ctl.uiState() != Logic.UiState.OFF);
+        ctl.notifyState();
     }
 
     private void renderHomeProfiles(ProfileStore.Profile active) {
@@ -1325,6 +1347,14 @@ public final class MainActivity extends Activity {
                 .show();
             return;
         }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+                && !prefs.getBoolean("notif_prompted", false)) {
+            prefs.edit().putBoolean("notif_prompted", true).apply();
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, 6);
+        }
         doConnect(active);
     }
 
@@ -1428,8 +1458,9 @@ public final class MainActivity extends Activity {
                 store.setActive(chosen.id);
                 AppLog.log(this, "Fastest server: " + chosen.name
                         + " (" + (chosenMs < 0 ? "nearest by distance" : chosenMs + " ms") + ")");
-                toast("Fastest: " + chosen.name
-                        + (chosenMs < 0 ? " (nearest)" : " — " + chosenMs + " ms"));
+                toast(chosenMs < 0
+                        ? "No server replied to ping — using nearest: " + chosen.name
+                        : "Fastest: " + chosen.name + " — " + chosenMs + " ms");
                 if (ctl.isTunnelUp() || ctl.isBlocked()) {
                     toast("Switching to " + chosen.name + "…");
                     ctl.connect(chosen);
@@ -1443,7 +1474,24 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_LOCK) {
-            if (result != RESULT_OK) finish();
+            if (result != RESULT_OK) { finish(); return; }
+            lockPending = false;
+            lastUnlockMs = System.currentTimeMillis();
+            if (pendingConnect) {
+                pendingConnect = false;
+                ui.postDelayed(this::onConnectTap, 300);
+            }
+            return;
+        }
+        if (req == REQ_VPN) {
+            if (result == RESULT_OK) {
+                toast("VPN permission allowed — connecting…");
+                ProfileStore.Profile ap = store.byId(store.activeId());
+                if (ap != null) doConnect(ap);
+            } else {
+                toast("VPN permission denied — VPN cannot connect or block traffic");
+                refresh();
+            }
             return;
         }
         if (result != RESULT_OK || data == null) return;
@@ -1491,7 +1539,10 @@ public final class MainActivity extends Activity {
                      new InputStreamReader(in, StandardCharsets.UTF_8))) {
             StringBuilder sb = new StringBuilder();
             String line;
-            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            while ((line = r.readLine()) != null) {
+                sb.append(line).append('\n');
+                if (sb.length() > 262144) throw new Exception("file too large");
+            }
             return sb.toString();
         }
     }
@@ -1528,7 +1579,10 @@ public final class MainActivity extends Activity {
                          new InputStreamReader(in, StandardCharsets.UTF_8))) {
                 StringBuilder sb = new StringBuilder();
                 String line;
-                while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                while ((line = r.readLine()) != null) {
+                    sb.append(line).append('\n');
+                    if (sb.length() > 262144) throw new Exception("file too large");
+                }
                 ui.post(() -> cb.onText(sb.toString()));
             } catch (Exception e) {
                 ui.post(() -> toast("Could not read file: " + e.getMessage()));
@@ -1538,8 +1592,23 @@ public final class MainActivity extends Activity {
 
     private void decodeQr(Uri uri) {
         Executors.newSingleThreadExecutor().execute(() -> {
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                Bitmap bmp = BitmapFactory.decodeStream(in);
+            Bitmap bmp = null;
+            try {
+              try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeStream(in, null, o);
+                int sample = 1;
+                while (o.outWidth / sample > 2048 || o.outHeight / sample > 2048)
+                    sample *= 2;
+                BitmapFactory.Options o2 = new BitmapFactory.Options();
+                o2.inSampleSize = sample;
+                try (InputStream in2 = getContentResolver().openInputStream(uri)) {
+                    bmp = BitmapFactory.decodeStream(in2, null, o2);
+                }
+              }
+            } catch (Exception ignored) { }
+            try {
                 if (bmp == null) throw new Exception("could not read image");
                 int w = bmp.getWidth(), h = bmp.getHeight();
                 int[] pixels = new int[w * h];
@@ -1594,8 +1663,9 @@ public final class MainActivity extends Activity {
 
     /** Import preview: auto-detected server/country shown before saving. */
     private void importConf(String conf, String filename) {
-        if (!Logic.looksLikeWireGuardConfig(conf)) {
-            toast("This does not look like a WireGuard config — it needs [Interface] and [Peer]");
+        String problem = Logic.configProblem(conf);
+        if (problem != null) {
+            toast("Config problem: " + problem);
             return;
         }
         try {
@@ -1628,6 +1698,13 @@ public final class MainActivity extends Activity {
                 : "Unknown server — country could not be detected. "
                         + "Pick it below, or connect once and the app will confirm it from the IP.",
                 15, Ui.TEXT, true));
+        String allowedIps = Logic.configValue(conf, "AllowedIPs");
+        boolean splitCfg = (allowedIps != null && !allowedIps.contains("0.0.0.0/0"))
+                || Logic.configValue(conf, "ExcludedApplications") != null
+                || Logic.configValue(conf, "IncludedApplications") != null;
+        if (splitCfg) box.addView(tv("⚠ Split-tunnel config: some traffic "
+                + "bypasses the VPN (AllowedIPs / excluded apps). "
+                + "You will NOT be fully protected.", 13.5f, Ui.AMBER, true));
         box.addView(tv("Endpoint: " + det.endpoint
                 + (det.dns.isEmpty() ? "" : "\nDNS: " + det.dns), 13, Ui.MUTED, false));
         if (dup != null)
@@ -1640,8 +1717,9 @@ public final class MainActivity extends Activity {
         AlertDialog.Builder b = dialog().setTitle("Import server").setView(box)
                 .setPositiveButton(dup == null ? "Save" : "Keep both", (d, w) -> {
                     try {
+                        String nm = nameIn.getText().toString().trim();
                         ProfileStore.Profile p = store.add(
-                                nameIn.getText().toString().trim(),
+                                nm.isEmpty() ? det.suggestedName : nm,
                                 chosenCountry[0], conf);
                         store.setActive(p.id);
                         AppLog.log(this, "Imported " + p.name
@@ -1686,6 +1764,7 @@ public final class MainActivity extends Activity {
             return;
         }
         List<String> labels = new ArrayList<>();
+        java.util.Set<String> batchKeys = new java.util.HashSet<>();
         List<Logic.Detected> dets = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         boolean[] checked = new boolean[items.size()];
@@ -1695,8 +1774,7 @@ public final class MainActivity extends Activity {
                     : Logic.detectServer(conf, name);
             dets.add(det);
             String problem = err;
-            if (problem == null && !Logic.looksLikeWireGuardConfig(conf))
-                problem = "not a WireGuard config";
+            if (problem == null) problem = Logic.configProblem(conf);
             if (problem == null) {
                 try {
                     Config.parse(new ByteArrayInputStream(
@@ -1704,6 +1782,9 @@ public final class MainActivity extends Activity {
                 } catch (Exception e) { problem = "config error"; }
             }
             ProfileStore.Profile dup = problem == null ? findDuplicate(conf) : null;
+            if (problem == null && dup == null
+                    && !batchKeys.add(Logic.duplicateKey(conf)))
+                problem = "duplicate inside this batch";
             errors.add(problem);
             checked[i] = problem == null && dup == null;
             labels.add((det.known() ? det.country
@@ -1861,7 +1942,12 @@ public final class MainActivity extends Activity {
                 "Move up", "Move down", "Rename / country", "Exclude apps from VPN",
                 "Export as QR code", "Copy config (private key!)", "Delete"};
         dialog().setTitle(p.name).setItems(items, (d, which) -> {
-            if (which == 0) { store.setActive(p.id); refresh(); }
+            if (which == 0) {
+                store.setActive(p.id);
+                if ((ctl.isTunnelUp() || ctl.isBlocked())
+                        && !p.id.equals(ctl.currentProfileId())) ctl.connect(p);
+                refresh();
+            }
             else if (which == 1) { selectMode = true; selectedIds.add(p.id); selectTab(1); }
             else if (which == 2) { p.favourite = !p.favourite;
                 try { store.save(p); } catch (Exception e) { toast(e.getMessage()); } refresh(); }
@@ -1947,7 +2033,8 @@ public final class MainActivity extends Activity {
         box.addView(pick);
         dialog().setTitle("Rename / country").setView(box)
                 .setPositiveButton("Save", (d, w) -> {
-                    p.name = nameIn.getText().toString().trim();
+                    String nn = nameIn.getText().toString().trim();
+                    if (!nn.isEmpty()) p.name = nn;
                     p.country = countryIn.getText().toString().trim();
                     try { store.save(p); } catch (Exception e) { toast(e.getMessage()); }
                     refresh();
@@ -2053,8 +2140,8 @@ public final class MainActivity extends Activity {
                     ksResult.setText("Step 1 ✓ Public IP: " + info.ip + " — " + info.country
                             + (info.city.isEmpty() ? "" : " (" + info.city + ")")
                             + "\nThis is the VPN server's IP, not yours. Now Step 2.");
-                    AppLog.log(this, "Kill switch test step 1: IP " + info.ip
-                            + " (" + info.country + ")");
+                    AppLog.log(this, "Kill switch test step 1: VPN IP confirmed ("
+                            + info.country + ")");
                     maybeAutoLabelCountry(info.country);
                 }
             });
@@ -2144,8 +2231,8 @@ public final class MainActivity extends Activity {
                 if (confDns != null) sb.append("\nConfigured DNS: ").append(confDns);
                 sb.append("\nIPv6 block: ").append(settings.blockIpv6() ? "ON" : "OFF");
                 leakResult.setText(sb.toString());
-                AppLog.log(this, "Leak check: IP "
-                        + (info.ip.isEmpty() ? "failed" : info.ip) + ", " + dns);
+                AppLog.log(this, "Leak check done ("
+                        + (info.ip.isEmpty() ? "IP check failed" : info.country) + ")");
             });
         });
     }
@@ -2300,7 +2387,8 @@ public final class MainActivity extends Activity {
     private String settingsBackupJson() {
         return "{\"app\":\"ShahriarVPN\",\"version\":\"" + VERSION + "\""
             + ",\"dns_index\":" + settings.dnsIndex()
-            + ",\"custom_dns\":\"" + settings.customDns() + "\""
+            + ",\"custom_dns\":\"" + settings.customDns()
+                    .replace("\\", "").replace("\"", "") + "\""
             + ",\"mtu\":" + settings.mtu() + ",\"keepalive\":" + settings.keepalive()
             + ",\"lan_bypass\":" + settings.lanBypass() + ",\"block_ipv6\":" + settings.blockIpv6()
             + ",\"auto_mtu\":" + settings.autoMtu() + ",\"auto_failover\":" + settings.autoFailover()
@@ -2318,16 +2406,20 @@ public final class MainActivity extends Activity {
         try {
             org.json.JSONObject o = new org.json.JSONObject(json);
             if (!"ShahriarVPN".equals(o.optString("app"))) { toast("Not a Shahriar VPN backup"); return; }
-            settings.setDnsIndex(o.optInt("dns_index", 0));
+            settings.setDnsIndex(Math.max(0, Math.min(
+                    AppSettings.DNS_VALUES.length - 1, o.optInt("dns_index", 0))));
             String cd = o.optString("custom_dns", "");
             if (cd.isEmpty() || Logic.validDnsList(cd)) settings.setCustomDns(cd);
-            settings.setMtu(o.optInt("mtu", 0)); settings.setKeepalive(o.optInt("keepalive", 0));
+            settings.setMtu(Math.max(0, Math.min(1500, o.optInt("mtu", 0))));
+            settings.setKeepalive(Math.max(0, Math.min(120, o.optInt("keepalive", 0))));
             settings.setLanBypass(o.optBoolean("lan_bypass")); settings.setBlockIpv6(o.optBoolean("block_ipv6", true));
             settings.setAutoMtu(o.optBoolean("auto_mtu", true)); settings.setAutoFailover(o.optBoolean("auto_failover", true));
             settings.setStartOnBoot(o.optBoolean("start_on_boot")); settings.setAutoWifi(o.optBoolean("auto_wifi"));
             settings.setAutoMobile(o.optBoolean("auto_mobile")); settings.setHaptics(o.optBoolean("haptics", true));
             settings.setDataAlertMb(o.optInt("data_alert_mb", 0));
-            prefs.edit().putInt("theme", o.optInt("theme", 0)).apply();
+            prefs.edit().putInt("theme",
+                    Math.max(0, Math.min(2, o.optInt("theme", 0)))).apply();
+            WifiMonitorService.sync(this);
             AppLog.log(this, "Settings backup imported");
             toast("Settings imported — profiles untouched. Reconnect to apply.");
             selectTab(3);
@@ -2366,6 +2458,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void showOnboarding() {
+        if (isFinishing() || isDestroyed() || lockPending) return;
         dialog().setTitle("Welcome to Shahriar VPN")
             .setMessage("1. Add a server: Servers tab → import a Proton free .conf (guide inside) or your own WireGuard profile.\n\n"
                 + "2. Tap the ring on Home to connect. Pick countries yourself — nothing random.\n\n"

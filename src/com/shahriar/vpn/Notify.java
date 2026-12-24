@@ -20,11 +20,10 @@ public final class Notify {
     private static final int ID = 42;
     private static String lastKey = "";
 
-    public static void update(Context ctx, String title, String text, boolean up) {
+    public static synchronized void update(Context ctx, String title, String text, boolean up) {
         String cacheKey = title + "|" + text + "|" + up + "|"
                 + VpnController.get(ctx).uiState();
         if (cacheKey.equals(lastKey)) return;
-        lastKey = cacheKey;
         if (!ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
                 .getBoolean("status_notification", true)) {
             cancel(ctx);
@@ -33,6 +32,10 @@ public final class Notify {
         NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
+        // Do not poison the cache when permission is denied: granting it
+        // later must re-post the same state.
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) return;
+        lastKey = cacheKey;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel(CHANNEL,
                     "VPN status", NotificationManager.IMPORTANCE_LOW);
@@ -79,7 +82,30 @@ public final class Notify {
         try { nm.notify(ID, b.build()); } catch (Exception ignored) { }
     }
 
-    public static void cancel(Context ctx) {
+    /** Separate ID: data alert must not overwrite the status
+     *  notification (with its Disconnect action) or poison its cache. */
+    public static void alert(Context ctx, String title, String text) {
+        NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (Build.VERSION.SDK_INT >= 26)
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL,
+                    "VPN status", NotificationManager.IMPORTANCE_LOW));
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CHANNEL)
+                : new Notification.Builder(ctx);
+        Intent open = new Intent(ctx, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        b.setSmallIcon(R.mipmap.ic_launcher).setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(PendingIntent.getActivity(ctx, 14, open,
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                                | PendingIntent.FLAG_IMMUTABLE));
+        try { nm.notify(43, b.build()); } catch (Exception ignored) { }
+    }
+
+    public static synchronized void cancel(Context ctx) {
         lastKey = "";
         NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);

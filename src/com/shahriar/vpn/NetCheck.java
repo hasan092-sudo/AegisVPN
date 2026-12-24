@@ -20,13 +20,15 @@ public final class NetCheck {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "ShahriarVPN/1.2.0");
+        c.setRequestProperty("User-Agent", "ShahriarVPN");
         StringBuilder sb = new StringBuilder();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(
                 c.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line);
-        }
+            char[] buf = new char[4096];
+            int n;
+            while ((n = r.read(buf)) >= 0 && sb.length() < 65536)
+                sb.append(buf, 0, Math.min(n, 65536 - sb.length()));
+        } finally { c.disconnect(); }
         return sb.toString();
     }
 
@@ -34,7 +36,11 @@ public final class NetCheck {
         String pat = "\"" + key + "\"";
         int i = json.indexOf(pat);
         if (i < 0) return "";
+        if (json == null) return "";
         int colon = json.indexOf(':', i + pat.length());
+        if (colon < 0) return "";
+        String rest = json.substring(colon + 1).trim();
+        if (!rest.startsWith("\"")) return ""; // null/number/bool: not a string field
         int q1 = json.indexOf('"', colon);
         int q2 = json.indexOf('"', q1 + 1);
         return (q1 < 0 || q2 < 0) ? "" : json.substring(q1 + 1, q2);
@@ -76,8 +82,11 @@ public final class NetCheck {
                     new URL("https://www.gstatic.com/generate_204").openConnection();
             c.setConnectTimeout(10000);
             c.setReadTimeout(10000);
-            c.getResponseCode();
-            return (System.nanoTime() - t0) / 1_000_000;
+            int code = c.getResponseCode();
+            if (code != 204 && code != 200) { c.disconnect(); return -1; }
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            c.disconnect();
+            return ms;
         } catch (Exception e) {
             return -1;
         }

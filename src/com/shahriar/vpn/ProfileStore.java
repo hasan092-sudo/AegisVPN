@@ -23,6 +23,7 @@ public final class ProfileStore {
         public boolean inPool = true; // in fastest/failover auto pool
     }
 
+    private static final Object LOCK = new Object();
     private final File dir;
     private final SharedPreferences prefs;
 
@@ -46,7 +47,10 @@ public final class ProfileStore {
                 p.conf = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
                 Properties meta = new Properties();
                 File mf = new File(dir, p.id + ".meta");
-                if (mf.exists()) try (FileInputStream in = new FileInputStream(mf)) { meta.load(in); }
+                // Corrupt meta must not make the whole profile vanish.
+                if (mf.exists()) try (FileInputStream in = new FileInputStream(mf)) {
+                    meta.load(in);
+                } catch (Exception ignored) { meta.clear(); }
                 p.name = meta.getProperty("name", p.id);
                 p.country = meta.getProperty("country", "");
                 p.favourite = Boolean.parseBoolean(meta.getProperty("favourite","false"));
@@ -61,16 +65,27 @@ public final class ProfileStore {
     }
 
     public Profile add(String name, String country, String conf) throws Exception {
+      synchronized (LOCK) {
         int n = prefs.getInt("counter", 0) + 1;
-        prefs.edit().putInt("counter", n).apply();
+        // commit(): apply() could lose the counter on process death and
+        // the next add would overwrite an existing profile file.
+        prefs.edit().putInt("counter", n).commit();
+        while (new File(dir, Logic.tunnelId(n) + ".conf").exists()) {
+            n++;
+            prefs.edit().putInt("counter", n).commit();
+        }
         Profile p = new Profile();
         p.id = Logic.tunnelId(n);
         p.name = name; p.country = country; p.conf = conf;
         save(p);
         return p;
+      }
     }
 
     public void save(Profile p) throws Exception {
+      synchronized (LOCK) {
+        if (p.id == null || !p.id.matches("shahriar\\d+"))
+            throw new java.io.IOException("bad profile id");
         write(new File(dir, p.id + ".conf"), p.conf);
         Properties meta = new Properties();
         meta.setProperty("name", p.name == null ? p.id : p.name);
@@ -78,15 +93,23 @@ public final class ProfileStore {
         meta.setProperty("favourite", String.valueOf(p.favourite));
         meta.setProperty("order", String.valueOf(p.order));
         meta.setProperty("pool", String.valueOf(p.inPool));
-        try (FileOutputStream out = new FileOutputStream(new File(dir, p.id + ".meta"))) {
+        File mf = new File(dir, p.id + ".meta");
+        File tmp = new File(dir, p.id + ".meta.tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
             meta.store(out, "Shahriar VPN profile");
+            out.getFD().sync();
         }
+        if (!tmp.renameTo(mf)) { tmp.delete(); throw new java.io.IOException("meta save failed"); }
+      }
     }
 
     public void delete(Profile p) {
+      synchronized (LOCK) {
+        if (p.id == null || !p.id.matches("shahriar\\d+")) return;
         new File(dir, p.id + ".conf").delete();
         new File(dir, p.id + ".meta").delete();
-        if (p.id.equals(activeId())) prefs.edit().remove("active").apply();
+        if (p.id.equals(activeId())) prefs.edit().remove("active").commit();
+      }
     }
 
     public String activeId() { return prefs.getString("active", null); }
@@ -99,10 +122,15 @@ public final class ProfileStore {
     }
 
     private static void write(File f, String text) throws Exception {
-        try (FileOutputStream out = new FileOutputStream(f)) {
+        // Atomic: process death mid-write must not corrupt the profile
+        // (private key) — write temp, fsync, rename over.
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
         }
-        f.setReadable(false, false); f.setReadable(true, true);
-        f.setWritable(false, false); f.setWritable(true, true);
+        tmp.setReadable(false, false); tmp.setReadable(true, true);
+        tmp.setWritable(false, false); tmp.setWritable(true, true);
+        if (!tmp.renameTo(f)) { tmp.delete(); throw new java.io.IOException("save failed"); }
     }
 }

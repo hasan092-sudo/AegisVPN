@@ -13,4 +13,9 @@
         <item name="android:textColorSecondary">#9BA3B8</item>
         <item name="android:colorAccent">#8B7CFF</item>
     </style>
+    <style name="AppDialogLight" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:textColorPrimary">#11131D</item>
+        <item name="android:textColorSecondary">#5A6378</item>
+        <item name="android:colorAccent">#6D5DF6</item>
+    </style>
 </resources>

@@ -13,6 +13,15 @@ import android.widget.RemoteViews;
 public final class VpnWidget extends AppWidgetProvider {
     public static final String ACTION_TOGGLE = "com.shahriar.vpn.WIDGET_TOGGLE";
 
+    public static void refreshAll(Context ctx) {
+        try {
+            AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
+            int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, VpnWidget.class));
+            VpnWidget w = new VpnWidget();
+            for (int id : ids) mgr.updateAppWidget(id, w.views(ctx));
+        } catch (Exception ignored) { }
+    }
+
     @Override public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
         for (int id : ids) mgr.updateAppWidget(id, views(ctx));
     }

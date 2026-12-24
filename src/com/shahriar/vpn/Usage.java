@@ -17,16 +17,23 @@ public final class Usage {
         public String profile = "";
     }
 
+    private static final Object LOCK = new Object();
     private final SharedPreferences prefs;
     public Usage(Context ctx) {
         prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
     }
 
-    public synchronized void record(long startMs, long endMs, long rx, long tx, String profile) {
+    public void record(long startMs, long endMs, long rx, long tx, String profile) {
+      synchronized (LOCK) {
         if (startMs <= 0 || endMs <= startMs) return;
         List<Session> all = sessions();
+        // Double-record guard: drop + disconnect paths could both record
+        // the same session (usage inflated).
+        for (Session x : all)
+            if (x.startMs == startMs && Math.abs(x.endMs - endMs) < 5000) return;
         Session s = new Session();
-        s.startMs = startMs; s.endMs = endMs; s.rx = rx; s.tx = tx;
+        s.startMs = startMs; s.endMs = endMs;
+        s.rx = Math.max(0, rx); s.tx = Math.max(0, tx);
         s.profile = profile == null ? "" : profile.replace("|", " ").replace("\n", " ");
         all.add(s);
         while (all.size() > 200) all.remove(0);
@@ -36,6 +43,7 @@ public final class Usage {
               .append(x.rx).append('|').append(x.tx).append('|')
               .append(x.profile).append('\n');
         prefs.edit().putString("usage_sessions", sb.toString()).apply();
+      }
     }
 
     public List<Session> sessions() {
@@ -96,5 +104,7 @@ public final class Usage {
         for (Session s : sessions()) t += s.rx + s.tx;
         return t;
     }
-    public void clear() { prefs.edit().remove("usage_sessions").apply(); }
+    public void clear() {
+        synchronized (LOCK) { prefs.edit().remove("usage_sessions").commit(); }
+    }
 }

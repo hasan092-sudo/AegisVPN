@@ -32,7 +32,20 @@ public final class BlackholeService extends VpnService {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(7, notification());
+        android.content.SharedPreferences pr =
+                getSharedPreferences("shahriar_vpn", MODE_PRIVATE);
+        if (pr.getBoolean("kill_suspended", false)
+                || !pr.getBoolean("killswitch", true)) {
+            // Sticky restart after explicit restore: do not re-block.
+            stopSelf(); return START_NOT_STICKY;
+        }
+        try { startForeground(7, notification()); }
+        catch (Exception e) {
+            pr.edit().putBoolean("kill_revoked", true).apply();
+            AppLog.log(this, "Kill switch foreground start failed: "
+                    + e.getClass().getSimpleName());
+            stopSelf(); return START_NOT_STICKY;
+        }
         if (tun == null) {
             try {
                 Builder b = new Builder()
@@ -44,10 +57,25 @@ public final class BlackholeService extends VpnService {
                         .setBlocking(true);
                 try {
                     b.addAddress("fd00:255::2", 128).addRoute("::", 0);
-                } catch (Exception ignored) { }
+                } catch (Exception e) {
+                    AppLog.log(this, "Kill switch IPv6 route failed — "
+                            + "IPv6 may not be blocked");
+                }
                 tun = b.establish();
             } catch (Exception e) {
                 tun = null;
+            }
+            if (tun == null) {
+                // Consent revoked / another VPN owns the slot: traffic is
+                // NOT blocked. Never claim kill-switch protection falsely.
+                running = false;
+                getSharedPreferences("shahriar_vpn", MODE_PRIVATE).edit()
+                        .putBoolean("kill_revoked", true).apply();
+                AppLog.log(this, "Kill switch could NOT block traffic "
+                        + "(VPN consent unavailable) — real IP may be visible");
+                stopForeground(true);
+                stopSelf();
+                return START_NOT_STICKY;
             }
             if (tun != null) {
                 running = true;
@@ -117,6 +145,8 @@ public final class BlackholeService extends VpnService {
         getSharedPreferences("shahriar_vpn", MODE_PRIVATE).edit()
                 .putBoolean("kill_revoked", true).apply();
         stopBlackhole();
+        try { stopForeground(true); } catch (Exception ignored) { }
+        stopSelf();
         super.onRevoke();
     }
 

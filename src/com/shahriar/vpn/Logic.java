@@ -54,6 +54,30 @@ public final class Logic {
         return KillAction.NONE;
     }
 
+    static boolean isSection(String line, String name) {
+        String t = line.replace("\uFEFF", "").trim();
+        return t.equalsIgnoreCase("[" + name + "]")
+                || t.toLowerCase(Locale.ROOT).startsWith(
+                        "[" + name.toLowerCase(Locale.ROOT) + "]");
+    }
+    static String sectionValue(String conf, String section, String key) {
+        if (conf == null) return null;
+        boolean in = false;
+        for (String raw : conf.split("\\R")) {
+            String t = raw.replace("\uFEFF", "").trim();
+            if (t.startsWith("[")) { in = isSection(t, section); continue; }
+            if (!in || t.startsWith("#")) continue;
+            int eq = t.indexOf('=');
+            if (eq > 0 && t.substring(0, eq).trim().equalsIgnoreCase(key)) {
+                String v = t.substring(eq + 1).trim();
+                int hash = v.indexOf('#');
+                if (hash >= 0) v = v.substring(0, hash).trim();
+                return v;
+            }
+        }
+        return null;
+    }
+
     /** Extract a value from a wg-quick style config, case-insensitive key. */
     public static String configValue(String conf, String key) {
         if (conf == null) return null;
@@ -86,7 +110,7 @@ public final class Logic {
         boolean inInterface = false, inserted = false;
         for (String raw : conf.split("\\R", -1)) {
             String t = raw.trim();
-            if (t.equalsIgnoreCase("[Interface]")) inInterface = true;
+            if (isSection(t, "Interface")) inInterface = true;
             else if (t.startsWith("[")) {
                 if (inInterface && !inserted && !packages.isEmpty()) {
                     out.add("ExcludedApplications = " + join(packages));
@@ -156,7 +180,7 @@ public final class Logic {
             String t = raw.trim();
             if (t.startsWith("[")) {
                 if (inSection && !done && value != null) { out.add(key + " = " + value); done = true; }
-                inSection = t.equalsIgnoreCase("[" + section + "]");
+                inSection = isSection(t, section);
                 out.add(raw); continue;
             }
             int eq = t.indexOf('=');
@@ -172,7 +196,7 @@ public final class Logic {
 
     // Routes covering all IPv4 except private LAN ranges (10/8, 172.16/12, 192.168/16).
     public static final String LAN_BYPASS_ALLOWED_IPS =
-        "0.0.0.0/1, 8.0.0.0/7, 11.0.0.0/8, 12.0.0.0/6, 16.0.0.0/4, 32.0.0.0/3, "
+        "0.0.0.0/5, 8.0.0.0/7, 11.0.0.0/8, 12.0.0.0/6, 16.0.0.0/4, 32.0.0.0/3, "
         + "64.0.0.0/2, 128.0.0.0/3, 160.0.0.0/5, 168.0.0.0/6, 172.0.0.0/12, "
         + "172.32.0.0/11, 172.64.0.0/10, 172.128.0.0/9, 173.0.0.0/8, 174.0.0.0/7, "
         + "176.0.0.0/4, 192.0.0.0/9, 192.128.0.0/11, 192.160.0.0/13, 192.169.0.0/16, "
@@ -190,16 +214,84 @@ public final class Logic {
             out = setConfigValue(out, "Interface", "DNS", dns);
         if (mtu > 0)
             out = setConfigValue(out, "Interface", "MTU", String.valueOf(mtu));
+        // Apply to EVERY [Peer] section: multi-peer configs previously
+        // kept keepalive/LAN/IPv6 settings on peer 2+ untouched (leak).
         if (keepalive > 0)
-            out = setConfigValue(out, "Peer", "PersistentKeepalive", String.valueOf(keepalive));
-        String allowed = configValue(out, "AllowedIPs");
+            out = setConfigValueAllPeers(out, "PersistentKeepalive",
+                    String.valueOf(keepalive));
         if (lanBypass) {
             String v = LAN_BYPASS_ALLOWED_IPS + (blockIpv6 ? ", ::/0" : "");
-            out = setConfigValue(out, "Peer", "AllowedIPs", v);
-        } else if (blockIpv6 && allowed != null && !allowed.contains("::/0")) {
-            out = setConfigValue(out, "Peer", "AllowedIPs", allowed + ", ::/0");
+            out = setConfigValueAllPeers(out, "AllowedIPs", v);
+        } else if (blockIpv6) {
+            out = appendIpv6ToAllPeers(out);
         }
         return out;
+    }
+
+    /** Set key in every [Peer] section (insert if missing). */
+    public static String setConfigValueAllPeers(String conf, String key, String value) {
+        java.util.List<String> out = new ArrayList<>();
+        boolean inPeer = false, doneInSection = false;
+        for (String raw : conf.split("\\R", -1)) {
+            String t = raw.trim();
+            if (t.startsWith("[")) {
+                if (inPeer && !doneInSection) out.add(key + " = " + value);
+                inPeer = isSection(t, "Peer");
+                doneInSection = false;
+                out.add(raw); continue;
+            }
+            int eq = t.indexOf('=');
+            if (inPeer && eq > 0 && t.substring(0, eq).trim().equalsIgnoreCase(key)) {
+                if (!doneInSection) { out.add(key + " = " + value); doneInSection = true; }
+                continue;
+            }
+            out.add(raw);
+        }
+        if (inPeer && !doneInSection) out.add(key + " = " + value);
+        return String.join("\n", out);
+    }
+
+    /** Append ::/0 to every peer's AllowedIPs (insert full-tunnel if missing). */
+    public static String appendIpv6ToAllPeers(String conf) {
+        java.util.List<String> out = new ArrayList<>();
+        boolean inPeer = false, sawAllowed = false;
+        for (String raw : conf.split("\\R", -1)) {
+            String t = raw.trim();
+            if (t.startsWith("[")) {
+                if (inPeer && !sawAllowed) out.add("AllowedIPs = 0.0.0.0/0, ::/0");
+                inPeer = isSection(t, "Peer");
+                sawAllowed = false;
+                out.add(raw); continue;
+            }
+            int eq = t.indexOf('=');
+            if (inPeer && eq > 0 && t.substring(0, eq).trim().equalsIgnoreCase("AllowedIPs")) {
+                sawAllowed = true;
+                String v = t.substring(eq + 1).trim();
+                if (!v.contains("::/0")) raw = "AllowedIPs = " + v + ", ::/0";
+            }
+            out.add(raw);
+        }
+        if (inPeer && !sawAllowed) out.add("AllowedIPs = 0.0.0.0/0, ::/0");
+        return String.join("\n", out);
+    }
+
+    /** Import validation beyond parser: a config with no endpoint/address
+     *  parses fine but can never connect (failover loop). Returns error or null. */
+    public static String configProblem(String conf) {
+        if (conf == null) return "empty config";
+        String c = conf.replace("\uFEFF", "");
+        if (!looksLikeWireGuardConfig(c)) return "not a WireGuard config";
+        String pk = sectionValue(c, "Interface", "PrivateKey");
+        if (pk == null || pk.length() < 40) return "missing/invalid PrivateKey in [Interface]";
+        String addr = sectionValue(c, "Interface", "Address");
+        if (addr == null || addr.isEmpty()) return "missing Address in [Interface]";
+        String pub = sectionValue(c, "Peer", "PublicKey");
+        if (pub == null || pub.length() < 40) return "missing/invalid PublicKey in [Peer]";
+        String ep = sectionValue(c, "Peer", "Endpoint");
+        if (ep == null || endpointHost(ep).isEmpty()) return "missing Endpoint in [Peer]";
+        String allowed = sectionValue(c, "Peer", "AllowedIPs");
+        if (allowed == null || allowed.isEmpty()) return "missing AllowedIPs in [Peer]";
+        return null;
     }
 
     /** Honest health score 0-100 from measured handshake age, ping, throughput. */
@@ -224,12 +316,12 @@ public final class Logic {
         if(s==null||s.trim().isEmpty()) return false;
         for(String part:s.split(",")){String v=part.trim();String[] o=v.split("\\.");
             if(o.length!=4) return false;
-            for(String x:o){try{int n=Integer.parseInt(x);if(n<0||n>255||x.isEmpty())return false;}
+            for(String x:o){try{if(x.isEmpty()||x.length()>3||!x.equals(x.trim()))return false;int n=Integer.parseInt(x);if(n<0||n>255)return false;}
             catch(Exception e){return false;}}}
         return true;
     }
     public static int compareVersions(String a,String b){
-        String[] x=a.replace("v","").split("\\."),y=b.replace("v","").split("\\.");
+        String[] x=a.replaceFirst("^[vV]","").split("\\."),y=b.replaceFirst("^[vV]","").split("\\.");
         for(int i=0;i<Math.max(x.length,y.length);i++){
             int xv=i<x.length?parseIntSafe(x[i]):0, yv=i<y.length?parseIntSafe(y[i]):0;
             if(xv!=yv) return xv<yv?-1:1;}
@@ -287,6 +379,8 @@ public final class Logic {
         {"IS","Iceland","iceland,reykjavik"},
         {"IE","Ireland","ireland,dublin"},
         {"BD","Bangladesh","bangladesh,dhaka"},
+        {"CN","China","china,beijing,shanghai,shenzhen"},
+        {"UK","United Kingdom","london"},
         {"AE","UAE","uae,emirates,dubai"},
         {"TR","Turkey","turkey,turkiye,istanbul"},
         {"BR","Brazil","brazil,sao paulo"},
@@ -352,10 +446,14 @@ public final class Logic {
 
     /** Duplicate identity: same endpoint + same peer public key. */
     public static String duplicateKey(String conf) {
-        String ep = configValue(conf, "Endpoint");
-        String pk = configValue(conf, "PublicKey");
-        if (ep == null || pk == null) return "";
-        return endpointHost(ep).toLowerCase(Locale.ROOT) + "|" + pk.trim();
+        String ep = sectionValue(conf, "Peer", "Endpoint");
+        String pk = sectionValue(conf, "Peer", "PublicKey");
+        if (ep == null || pk == null || ep.isEmpty() || pk.isEmpty()) return "";
+        String psk = sectionValue(conf, "Peer", "PresharedKey");
+        String host = endpointHost(ep).toLowerCase(Locale.ROOT);
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        return ep.trim().toLowerCase(Locale.ROOT) + "|" + pk.trim()
+                + "|" + (psk == null ? "" : psk.trim());
     }
     public static boolean isDuplicate(String confA, String confB) {
         String a = duplicateKey(confA), b = duplicateKey(confB);
@@ -392,30 +490,39 @@ public final class Logic {
         // 1) Proton-style code token at start of a hostname label or filename:
         //    us-free-1, sg-free-01, jp-..., also us_free_1 / US-FREE#1 in filename
         String label = host.contains(".") ? host.substring(0, host.indexOf('.')) : host;
-        String[] sources = {label, file, comments};
-        for (String src : sources) {
-            if (d.known()) break;
-            String norm = src.replace('_', '-').replace('#', '-').replace(' ', '-');
-            for (String[] e : COUNTRY_TABLE) {
-                String code = e[0].toLowerCase(Locale.ROOT);
-                if (norm.equals(code) || norm.startsWith(code + "-")
-                        || norm.contains("-" + code + "-") || norm.contains("-" + code + ".")
-                        || norm.endsWith("-" + code)) {
-                    // require a server-ish shape for 2-letter codes in filenames/comments
-                    if (src == label || norm.contains(code + "-free") || norm.contains(code + "-")
-                            || norm.contains("-" + code + "-")) {
-                        d.code = e[0]; d.country = e[1]; break;
-                    }
-                }
-            }
+        // Host label code token is trustworthy; filename only with a
+        // server-ish shape (us-free-1, sg2) — "my-vpn.conf" must NOT
+        // become Malaysia, "at-home" must NOT become Austria.
+        for (String[] e : COUNTRY_TABLE) {
+            String code = e[0].toLowerCase(Locale.ROOT);
+            String normLabel = label.replace('_', '-');
+            String normFile = file.replace('_', '-').replace('#', '-');
+            boolean hostHit = normLabel.equals(code)
+                    || normLabel.startsWith(code + "-")
+                    || normLabel.matches(code + "\\d+.*");
+            boolean fileHit = normFile.contains(code + "-free")
+                    || normFile.matches(".*(^|[-_ ])" + code + "\\d+.*")
+                    || (normFile.equals(code + ".conf")
+                        && (code.equals("us") || code.equals("sg")
+                            || code.equals("jp") || code.equals("ca")
+                            || code.equals("uk") || code.equals("cn")));
+            if (hostHit || fileHit) { d.code = e[0]; d.country = e[1]; break; }
         }
         // 2) Country / city names in host, filename or comments
         if (!d.known()) {
-            String hay = host + " " + file + " " + comments;
+            // Host first, then filename, then comments; whole-word alias
+            // match so "indiana" != India and "prometheus" != Rome.
             outer:
-            for (String[] e : COUNTRY_TABLE) {
-                for (String alias : e[2].split(",")) {
-                    if (hay.contains(alias)) { d.code = e[0]; d.country = e[1]; break outer; }
+            for (String hay : new String[]{host, file, comments}) {
+                for (String[] e : COUNTRY_TABLE) {
+                    for (String alias : e[2].split(",")) {
+                        if (alias.length() < 4) continue;
+                        java.util.regex.Matcher mm = java.util.regex.Pattern
+                                .compile("(?<![a-z])" + java.util.regex.Pattern.quote(alias)
+                                        + "(?![a-z])")
+                                .matcher(hay);
+                        if (mm.find()) { d.code = e[0]; d.country = e[1]; break outer; }
+                    }
                 }
             }
         }
@@ -477,7 +584,7 @@ public final class Logic {
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
         if (ssid == null || trusted == null) return false;
         String s = ssid.replace("\"", "").trim();
-        for (String t : trusted) if (t != null && t.trim().equalsIgnoreCase(s)) return true;
+        for (String t : trusted) if (t != null && t.trim().equals(s)) return true;
         return false;
     }
 }

@@ -26,6 +26,9 @@ public final class WifiMonitorService extends Service {
     private ConnectivityManager.NetworkCallback callback;
     private String lastSsid = null;
     private long lastEvalMs = 0;
+    private boolean retryPending = false;
+    private final android.os.Handler handler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
 
     public static void sync(Context ctx) {
         Intent i = new Intent(ctx, WifiMonitorService.class);
@@ -36,7 +39,10 @@ public final class WifiMonitorService extends Service {
             } else {
                 ctx.stopService(i);
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            AppLog.log(ctx, "Wi-Fi monitor sync failed: "
+                    + e.getClass().getSimpleName());
+        }
     }
 
     public static String currentSsid(Context ctx) {
@@ -48,14 +54,21 @@ public final class WifiMonitorService extends Service {
             if (info == null) return null;
             String ssid = info.getSSID();
             if (ssid == null || ssid.contains("<unknown")) return null;
-            return ssid.replace("\"", "");
+            String clean = ssid.replace("\"", "").trim();
+            return clean.isEmpty() ? null : clean;
         } catch (Exception e) {
             return null;
         }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(9, notification());
+        if (!new AppSettings(this).autoWifi()) { stopSelf(); return START_NOT_STICKY; }
+        try { startForeground(9, notification()); }
+        catch (Exception e) {
+            AppLog.log(this, "Wi-Fi monitor could not start: "
+                    + e.getClass().getSimpleName());
+            stopSelf(); return START_NOT_STICKY;
+        }
         if (callback == null) {
             ConnectivityManager cm = (ConnectivityManager)
                     getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -63,7 +76,19 @@ public final class WifiMonitorService extends Service {
                 @Override public void onAvailable(Network network) { evaluate(); }
                 @Override public void onCapabilitiesChanged(Network network,
                         NetworkCapabilities caps) { evaluate(); }
-                @Override public void onLost(Network network) { lastSsid = null; }
+                @Override public void onLost(Network network) {
+                    lastSsid = null;
+                    VpnController ctl = VpnController.get(WifiMonitorService.this);
+                    android.content.SharedPreferences pr =
+                            getSharedPreferences("shahriar_vpn", MODE_PRIVATE);
+                    if (ctl.isTrustedPause()
+                            && pr.getBoolean("desired_connected", false)
+                            && pr.getLong("pause_until", 0) <= System.currentTimeMillis()) {
+                        AppLog.log(WifiMonitorService.this,
+                                "Left trusted Wi-Fi — resuming VPN");
+                        ctl.resumeNow();
+                    }
+                }
             };
             try {
                 cm.registerNetworkCallback(new NetworkRequest.Builder()
@@ -79,7 +104,15 @@ public final class WifiMonitorService extends Service {
         if (!settings.autoWifi()) return;
         // onCapabilitiesChanged fires in bursts; throttle hard.
         long now = System.currentTimeMillis();
-        if (now - lastEvalMs < 5000) return;
+        if (now - lastEvalMs < 5000) {
+            // Burst-throttled: retry once after the window instead of
+            // silently dropping this network change forever.
+            if (!retryPending) {
+                retryPending = true;
+                handler.postDelayed(() -> { retryPending = false; evaluate(); }, 5100);
+            }
+            return;
+        }
         lastEvalMs = now;
         // Never fight a timed pause the user chose.
         if (getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
@@ -92,17 +125,27 @@ public final class WifiMonitorService extends Service {
         boolean trusted = Logic.isTrustedSsid(ssid, settings.trustedSsids());
         if (trusted) {
             if (ctl.isTunnelUp()) {
-                AppLog.log(this, "Trusted Wi-Fi (" + ssid + ") — pausing VPN");
+                AppLog.log(this, "Trusted Wi-Fi — pausing VPN");
                 ctl.pauseForTrustedWifi();
             }
         } else {
+            boolean explicitlyOff = getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
+                    .getBoolean("kill_suspended", false)
+                    && !getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
+                    .getBoolean("desired_connected", false);
+            if (explicitlyOff) {
+                // User tapped Disconnect-restore: auto Wi-Fi must not
+                // silently reconnect behind their back.
+                return;
+            }
             if (!ctl.isTunnelUp() && VpnService.prepare(this) == null) {
                 ProfileStore store = new ProfileStore(this);
                 ProfileStore.Profile p = store.byId(store.activeId());
                 if (p != null) {
-                    AppLog.log(this, "Untrusted Wi-Fi ("
-                            + (ssid == null ? "unknown SSID" : ssid) + ") — auto-connecting");
+                    AppLog.log(this, "Untrusted Wi-Fi — auto-connecting");
                     ctl.connect(p);
+                } else {
+                    lastSsid = null; // retry when a profile exists
                 }
             }
         }
@@ -122,10 +165,16 @@ public final class WifiMonitorService extends Service {
                 .setContentText("VPN auto-connects on untrusted Wi-Fi")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
+                .setContentIntent(android.app.PendingIntent.getActivity(this, 40,
+                        new Intent(this, MainActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                                | android.app.PendingIntent.FLAG_IMMUTABLE))
                 .build();
     }
 
     @Override public void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
         try {
             ConnectivityManager cm = (ConnectivityManager)
                     getSystemService(Context.CONNECTIVITY_SERVICE);

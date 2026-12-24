@@ -20,8 +20,11 @@ public final class AppLog {
     public static synchronized void log(Context ctx, String event) {
         try {
             File f = new File(ctx.getFilesDir(), "connection.log");
+            String safe = event == null ? "" : event.replace("\n", " ")
+                    .replace("\r", " ");
+            if (safe.length() > 300) safe = safe.substring(0, 300);
             String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                    .format(new Date()) + "  " + event + "\n";
+                    .format(new Date()) + "  " + safe + "\n";
             try (FileOutputStream out = new FileOutputStream(f, true)) {
                 out.write(line.getBytes(StandardCharsets.UTF_8));
             }

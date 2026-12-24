@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.5.0
+# Shahriar VPN (Android) v1.5.1
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -27,7 +27,7 @@ no analytics, no traffic logging.
 - Backend reliability: truthful status (Connected only with recent
   handshake), background watchdog, automatic failover to next fastest
   saved server (blackhole during switch), smart reconnect backoff,
-  auto-MTU 1280, keepalive 25s default, DNS through tunnel, health
+  auto-MTU 1420, keepalive 25s default, DNS through tunnel, health
   score from measured handshake/ping, battery-exemption flow +
   iQOO/vivo autostart guide, start-on-boot option.
 - Not included (need paid servers, would be fake): Secure Core/multi-hop,
@@ -81,7 +81,7 @@ All-day mode preset (auto-reconnect/failover + start on boot + notification,
 battery-exemption prompt on first connect / when enabling All-day mode),
 aurora/hero animation only while on screen, stats polling only in foreground.
 
-## v1.5.0 bug-audit fix (2026-12-24)
+## v1.5.1 bug-audit fix (2026-12-24)
 Swipe-away survival (foreground guardian + onTaskRemoved recovery +
 persisted session + process-restart recovery), kill-switch leak gap on
 reconnect/failover closed, no false Connected before first handshake,

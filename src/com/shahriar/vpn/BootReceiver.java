@@ -14,23 +14,31 @@ import android.net.VpnService;
  */
 public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context ctx, Intent intent) {
-        if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+        if (intent == null || !(Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction()))) return;
+        WifiMonitorService.sync(ctx);
         SharedPreferences prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
         boolean kill = prefs.getBoolean("killswitch", true)
                 && !prefs.getBoolean("kill_suspended", false);
         boolean paused = prefs.getLong("pause_until", 0) > System.currentTimeMillis();
         boolean desired = prefs.getBoolean("desired_connected", false);
         boolean boot = prefs.getBoolean("start_on_boot", false);
-        if (VpnService.prepare(ctx) != null) return;
+        if (VpnService.prepare(ctx) != null) {
+            if (desired || boot)
+                AppLog.log(ctx, "Boot: VPN consent missing — cannot reconnect/block");
+            return;
+        }
         if (boot && !paused) {
             // Fail closed first, then connect last profile (kill switch respected).
             if (kill) VpnController.get(ctx).startBlackhole();
             ProfileStore store = new ProfileStore(ctx);
             ProfileStore.Profile p = store.byId(store.activeId());
             if (p != null) VpnController.get(ctx).connect(p);
+            else if (kill) VpnController.get(ctx).stopBlackhole();
         } else if (kill && desired && !paused) {
             VpnController.get(ctx).startBlackhole();
         }
-        if (desired && !paused) VpnGuardianService.start(ctx);
+        // Guardian even while paused so pause auto-resume survives reboot.
+        if (desired || boot) VpnGuardianService.start(ctx);
     }
 }

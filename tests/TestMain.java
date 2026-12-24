@@ -207,6 +207,53 @@ public final class TestMain {
                 new boolean[]{true,true,true}) == 1420, "mtu choice capped at 1420");
         String mtu1420 = Logic.applySettings(CONF, "", 1420, 25, false, true);
         check("1420".equals(Logic.configValue(mtu1420, "MTU")), "auto mtu 1420 applied");
+        // v1.5.1 second-audit regressions
+        String twoPeers = CONF + "\n[Peer]\n"
+            + "PublicKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n"
+            + "PresharedKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\n"
+            + "AllowedIPs = 0.0.0.0/0\n"
+            + "Endpoint = [2001:db8::1]:51820\n";
+        String applied = Logic.applySettings(twoPeers, "", 1420, 25, false, true);
+        check(applied.split("PersistentKeepalive = 25", -1).length - 1 == 2,
+                "keepalive applied to BOTH peers");
+        check(applied.split("::/0").length - 1 >= 2,
+                "ipv6 block appended to BOTH peers");
+        Config cp = Config.parse(new ByteArrayInputStream(
+                applied.getBytes(StandardCharsets.UTF_8)));
+        check(cp.getPeers().size() == 2, "multi-peer + preshared + ipv6 endpoint parses");
+        String lan2 = Logic.applySettings(twoPeers, "", 0, 0, true, true);
+        check(lan2.split("172.32.0.0/11", -1).length - 1 == 2,
+                "lan bypass applied to BOTH peers");
+        check(Logic.configProblem(CONF) == null, "good config no problem");
+        check(Logic.configProblem(CONF.replace(
+                "Endpoint = sg-free-01.protonvpn.net:51820\n", "")) != null,
+                "missing endpoint rejected at import");
+        check(Logic.configProblem(CONF.replace("Address = 10.2.0.2/32\n", "")) != null,
+                "missing address rejected at import");
+        check(Logic.configProblem(CONF.replace(
+                "AllowedIPs = 0.0.0.0/0, ::/0\n", "")) != null,
+                "missing allowedips rejected at import");
+        check("2001:db8::1".equals(Logic.endpointHost("[2001:db8::1]:51820")),
+                "ipv6 endpoint host parsed");
+        check(Logic.isIpAddress("2001:db8::1"), "ipv6 literal recognised");
+        check(!Logic.validDnsList("1.1.1.999"), "dns octet range checked");
+        check(!Logic.validDnsList("1.1.1"), "dns needs 4 octets");
+        check(Logic.compareVersions("v1.5.1", "1.5.0") > 0, "version compare v-prefix");
+        check(Logic.compareVersions("v1.5.1", "v1.5.1") == 0, "version equal no update loop");
+        check(Logic.LAN_BYPASS_ALLOWED_IPS.startsWith("0.0.0.0/5"),
+                "lan bypass excludes 10/8 (not 0.0.0.0/1)");
+        check(!Logic.detectServer(confEp.apply("203.0.113.9:51820"),
+                "my-vpn.conf").known(), "my-vpn.conf is not Malaysia");
+        check(!Logic.detectServer(confEp.apply("203.0.113.9:51820"),
+                "at-home.conf").known(), "at-home.conf is not Austria");
+        check(!Logic.detectServer(confEp.apply("indiana-1.example.net:51820"),
+                null).known(), "indiana host is not India");
+        check("China".equals(Logic.detectServer(
+                confEp.apply("cn-free-01.protonvpn.net:51820"), null).country),
+                "china detected");
+        check(Logic.configProblem(CONF.replace(
+                "PrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=",
+                "PrivateKey =")) != null, "empty private key rejected");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

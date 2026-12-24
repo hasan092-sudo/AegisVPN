@@ -16,12 +16,16 @@ public final class VpnTileService extends TileService {
         Tile tile = getQsTile();
         if (tile == null) return;
         VpnController ctl = VpnController.get(this);
-        boolean up = ctl.isTunnelUp();
-        boolean blocked = ctl.isBlocked();
-        tile.setState(up ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+        Logic.UiState state = ctl.uiState();
+        boolean up = state == Logic.UiState.CONNECTED;
+        tile.setState(state != Logic.UiState.OFF
+                ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         tile.setLabel("Shahriar VPN");
         if (Build.VERSION.SDK_INT >= 29)
-            tile.setSubtitle(up ? "Connected" : blocked ? "Blocked (kill switch)" : "Off");
+            tile.setSubtitle(state == Logic.UiState.CONNECTED ? "Connected"
+                    : state == Logic.UiState.RECONNECTING ? "Reconnecting"
+                    : state == Logic.UiState.BLOCKED ? "Blocked — tap to restore"
+                    : state == Logic.UiState.PAUSED ? "Paused" : "Off");
         try { tile.setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher)); }
         catch (Exception ignored) { }
         tile.updateTile();

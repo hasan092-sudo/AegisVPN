@@ -33,7 +33,9 @@ public final class VpnGuardianService extends Service {
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
             else ctx.startService(i);
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            AppLog.log(ctx, "Guardian start failed: " + e.getClass().getSimpleName());
+        }
     }
 
     public static void stop(Context ctx) {
@@ -52,8 +54,21 @@ public final class VpnGuardianService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (!getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
+                .getBoolean("desired_connected", false)
+                && !getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
+                .getBoolean("start_on_boot", false)) {
+            running = false; stopSelf(); return START_NOT_STICKY;
+        }
         running = true;
-        startForeground(11, notification());
+        try { startForeground(11, notification()); }
+        catch (Exception e) {
+            AppLog.log(this, "Guardian could not start foreground: "
+                    + e.getClass().getSimpleName());
+            // Android 14/15 FGS start restrictions: fail soft, never crash
+            // the process (that would kill the tunnel too).
+            running = false; stopSelf(); return START_NOT_STICKY;
+        }
         // Creating the controller starts the watchdog + recovery check.
         VpnController.get(this).onGuardianStarted();
         return START_STICKY;

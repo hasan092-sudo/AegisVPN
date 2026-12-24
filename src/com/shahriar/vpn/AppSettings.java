@@ -23,7 +23,11 @@ public final class AppSettings {
     }
 
     public int dnsIndex() { return prefs.getInt("dns_index", 0); }
-    public void setDnsIndex(int i) { prefs.edit().putInt("dns_index", i).apply(); }
+    public void setDnsIndex(int i) {
+        // Choosing a preset clears custom DNS, else preset silently does nothing.
+        prefs.edit().putInt("dns_index", Math.max(0, Math.min(DNS_VALUES.length - 1, i)))
+                .putString("custom_dns", "").apply();
+    }
     public String dnsValue() {
         String custom = prefs.getString("custom_dns", "");
         if (custom != null && !custom.isEmpty()) return custom;
@@ -44,9 +48,11 @@ public final class AppSettings {
     public void setAppLockTimeoutMin(int v){prefs.edit().putInt("app_lock_timeout",v).apply();}
 
     public int mtu() { return prefs.getInt("mtu", 0); }
-    public void setMtu(int v) { prefs.edit().putInt("mtu", v).apply(); }
+    public void setMtu(int v) { prefs.edit().putInt("mtu",
+            v <= 0 ? 0 : Math.max(576, Math.min(1500, v))).apply(); }
     public int keepalive() { return prefs.getInt("keepalive", 0); }
-    public void setKeepalive(int v) { prefs.edit().putInt("keepalive", v).apply(); }
+    public void setKeepalive(int v) { prefs.edit().putInt("keepalive",
+            Math.max(0, Math.min(600, v))).apply(); }
 
     public boolean lanBypass() { return prefs.getBoolean("lan_bypass", false); }
     public void setLanBypass(boolean b) { prefs.edit().putBoolean("lan_bypass", b).apply(); }
@@ -90,8 +96,13 @@ public final class AppSettings {
         int ka = keepalive() > 0 ? keepalive() : 25;
         int m = mtu() > 0 ? mtu() : (autoMtu() ? 1420 : 0);
         String dns = dnsValue();
-        if (dns.isEmpty() && Logic.configValue(conf, "DNS") == null)
+        String profileDns = Logic.configValue(conf, "DNS");
+        if (dns.isEmpty() && (profileDns == null || profileDns.isEmpty()))
             dns = "1.1.1.1, 1.0.0.1"; // fast resolver, always through tunnel
+        if (lanBypass() && dns.isEmpty() && profileDns != null
+                && (profileDns.startsWith("10.") || profileDns.startsWith("192.168.")
+                    || profileDns.startsWith("172.")))
+            dns = "1.1.1.1, 1.0.0.1"; // private DNS is LAN-bypassed; use tunnel DNS
         return Logic.applySettings(conf, dns, m, ka, lanBypass(), blockIpv6());
     }
 

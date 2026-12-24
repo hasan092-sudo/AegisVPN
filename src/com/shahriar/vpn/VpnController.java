@@ -35,6 +35,8 @@ public final class VpnController {
     private volatile int reconnectAttempt = 0;
     private volatile long nextAttemptMs = 0;
     private volatile boolean switching = false;
+    private volatile long opGeneration = 0;
+    private volatile boolean intentionalDown = false;
     private volatile String lastNotifiedKey = "";
     private volatile long lastNetRecoverMs = 0;
     private final java.util.concurrent.ExecutorService exec =
@@ -52,7 +54,11 @@ public final class VpnController {
                     lastRx, lastTx, currentProfileName);
         }
     }
-    private void notifyState() {
+    public void notifyState() {
+        VpnWidget.refreshAll(app);
+        try { android.service.quicksettings.TileService.requestListeningState(app,
+                new android.content.ComponentName(app, VpnTileService.class)); }
+        catch (Exception ignored) { }
         Logic.UiState s = uiState();
         // Do not re-post the notification every watchdog tick (CPU/battery
         // and notification shade churn); only on a real state change.
@@ -150,7 +156,8 @@ public final class VpnController {
                     Thread.sleep(15000);
                     long pauseUntil = prefs.getLong("pause_until", 0);
                     if (pauseUntil > 0 && System.currentTimeMillis() >= pauseUntil) {
-                        prefs.edit().remove("pause_until").apply();
+                        prefs.edit().remove("pause_until")
+                                .putBoolean("trusted_pause", false).apply();
                         trustedPause = false;
                         AppLog.log(app, "Pause timer ended — reconnecting");
                         if (prefs.getBoolean("desired_connected", false)) reconnectActive();
@@ -166,9 +173,9 @@ public final class VpnController {
                         if (Logic.dataAlertDue(used, as.dataAlertMb(),
                                 prefs.getLong("data_alert_day", -1), today)) {
                             prefs.edit().putLong("data_alert_day", today).apply();
-                            Notify.update(app, "Shahriar VPN — Data alert",
-                                    "VPN data passed " + as.dataAlertMb() + " MB (total "
-                                    + Logic.formatBytes(used) + ").", isTunnelUp());
+                            Notify.alert(app, "Shahriar VPN — Data alert",
+                                    "VPN data today passed " + as.dataAlertMb() + " MB ("
+                                    + Logic.formatBytes(used) + ").");
                             AppLog.log(app, "Data alert: " + Logic.formatBytes(used));
                         }
                     } catch (Exception ignored) { }
@@ -221,15 +228,18 @@ public final class VpnController {
 
     /** Switch to next fastest saved profile; blackhole first if kill switch on. */
     public void failover() {
-        if (switching) return;
+        synchronized (this) { if (switching) return; switching = true; }
+        failoverLocked();
+    }
+    private void failoverLocked() {
         java.util.List<ProfileStore.Profile> all = new ProfileStore(app).list();
-        if (all.isEmpty()) return;
+        if (all.isEmpty()) { switching = false; return; }
         ProfileStore.Profile next = null;
         long bestPing = Long.MAX_VALUE;
         // Failover pool: only profiles the user ticked (default all).
         java.util.List<ProfileStore.Profile> pool = new java.util.ArrayList<>();
         for (ProfileStore.Profile cand : all) if (cand.inPool) pool.add(cand);
-        if (pool.isEmpty()) { reconnectActive(); return; }
+        if (pool.isEmpty()) { switching = false; reconnectActive(); return; }
         long nowMs = System.currentTimeMillis();
         for (ProfileStore.Profile cand : pool) {
             if (cand.id.equals(currentProfileId) && pool.size() > 1) continue;
@@ -240,17 +250,25 @@ public final class VpnController {
         }
         if (next == null) next = all.get(0);
         if (!new AppSettings(app).autoFailover() || next.id.equals(currentProfileId)) {
+            switching = false;
             reconnectActive();
             return;
         }
-        switching = true;
         final ProfileStore.Profile target = next;
         AppLog.log(app, "Failover: switching to " + target.name);
         Notify.update(app, "Shahriar VPN — Switching server",
                 "Old server stopped answering. Moving to " + target.name
                         + " — traffic blocked during switch.", true);
+        final long gen = opGeneration;
         exec.execute(() -> {
             try {
+                // User disconnected/paused while failover was queued:
+                // never resurrect the VPN behind their back.
+                if (gen != opGeneration
+                        || !prefs.getBoolean("desired_connected", false)) {
+                    switching = false; return;
+                }
+                intentionalDown = true;
                 recordSession();
                 // Start blackhole FIRST: Android allows one VPN, so this
                 // atomically replaces the dying tunnel with blocked
@@ -267,7 +285,9 @@ public final class VpnController {
                 lastReconnectMs = System.currentTimeMillis();
                 scheduleBackoff();
                 switching = false;
-                connect(target);
+                if (gen == opGeneration
+                        && prefs.getBoolean("desired_connected", false))
+                    connect(target);
             } catch (Exception e) {
                 switching = false;
             }
@@ -344,6 +364,7 @@ public final class VpnController {
         ProfileStore.Profile restored = new ProfileStore(app).byId(currentProfileId);
         if (restored != null) currentProfileName = restored.name;
         sessionStartMs = prefs.getLong("session_start", 0);
+        trustedPause = prefs.getBoolean("trusted_pause", false);
         startWatchdog();
         GoBackend.setAlwaysOnCallback(() -> {
             // Android Always-on restarted our VPN service: reconnect last profile.
@@ -353,13 +374,16 @@ public final class VpnController {
         });
         // Process (re)started while user wanted VPN: recover instead of
         // sitting broken until the app is opened.
-        if (prefs.getBoolean("desired_connected", false)
-                && pauseUntilMs() <= System.currentTimeMillis()) {
+        if (prefs.getBoolean("desired_connected", false)) {
+            // Guardian even while paused: watchdog owns pause auto-resume,
+            // so process death/boot during a pause must not lose it.
             VpnGuardianService.start(app);
-            exec.execute(() -> {
-                try { Thread.sleep(2000); } catch (Exception ignored) { }
-                recoverIfNeeded("process restart");
-            });
+            if (pauseUntilMs() <= System.currentTimeMillis()) {
+                exec.execute(() -> {
+                    try { Thread.sleep(2000); } catch (Exception ignored) { }
+                    recoverIfNeeded("process restart");
+                });
+            }
         }
     }
 
@@ -416,13 +440,21 @@ public final class VpnController {
         } else if (!isTunnelUp()) {
             startBlackhole();
         }
+        notifyState();
         notifyListener();
     }
 
     public void connect(ProfileStore.Profile p) {
-        prefs.edit().putBoolean("kill_suspended", false).remove("pause_until").apply();
+        // Desired state synchronously: a queued disconnect/pause after
+        // this wins, and watchdog retries even if first attempt fails.
+        prefs.edit().putBoolean("kill_suspended", false).remove("pause_until")
+                .putBoolean("trusted_pause", false)
+                .putString("active", p.id)
+                .putBoolean("desired_connected", true).apply();
         trustedPause = false;
+        final long gen = ++opGeneration;
         exec.execute(() -> {
+            if (gen != opGeneration) return; // superseded by disconnect/pause
             try {
                 lastError = null;
                 currentProfileId = p.id;
@@ -433,6 +465,7 @@ public final class VpnController {
                 String effective = new AppSettings(app).applyTo(p.conf);
                 Config config = Config.parse(new ByteArrayInputStream(
                         effective.getBytes(StandardCharsets.UTF_8)));
+                intentionalDown = false;
                 backend.setState(tunnel, Tunnel.State.UP, config);
                 tunnelUp = true;
                 trustedPause = false;
@@ -460,13 +493,16 @@ public final class VpnController {
      *  tunnel down, blackhole stopped, desired-connected cleared, kill
      *  switch suspended until next connect. Never traps the user. */
     public void disconnectAndRestore() {
+        opGeneration++;
         prefs.edit().putBoolean("desired_connected", false)
+                .putBoolean("trusted_pause", false)
                 .putBoolean("kill_suspended", true)
                 .remove("pause_until").apply();
         trustedPause = false;
         switching = false;
         exec.execute(() -> {
             recordSession();
+            intentionalDown = true;
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception ignored) { }
             tunnelUp = false;
@@ -483,7 +519,8 @@ public final class VpnController {
 
     /** Reconnect the active profile now (from blocked/reconnecting/paused). */
     public void reconnectNow() {
-        prefs.edit().putBoolean("kill_suspended", false).remove("pause_until").apply();
+        prefs.edit().putBoolean("kill_suspended", false).remove("pause_until")
+                .putBoolean("trusted_pause", false).apply();
         trustedPause = false;
         nextAttemptMs = 0;
         reconnectAttempt = 0;
@@ -496,8 +533,10 @@ public final class VpnController {
      *  this BLOCKS traffic, exactly like a real unexpected drop. */
     public void simulateDrop() { disconnect(); }
     public void disconnect() {
+        opGeneration++;
         exec.execute(() -> {
             recordSession();
+            intentionalDown = false;
             try {
                 backend.setState(tunnel, Tunnel.State.DOWN, null);
             } catch (Exception ignored) { }
@@ -516,11 +555,14 @@ public final class VpnController {
 
     /** Timed pause: tunnel down WITHOUT blackhole (user warned), auto-resume. */
     public void pauseTimed(int minutes) {
+        opGeneration++;
         long until = System.currentTimeMillis() + minutes * 60000L;
-        prefs.edit().putLong("pause_until", until).apply();
+        prefs.edit().putLong("pause_until", until)
+                .putBoolean("trusted_pause", false).apply();
         trustedPause = true;
         exec.execute(() -> {
             recordSession();
+            intentionalDown = true;
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception ignored) { }
             tunnelUp = false; sessionStartMs = 0;
@@ -532,16 +574,19 @@ public final class VpnController {
     }
     public long pauseUntilMs() { return prefs.getLong("pause_until", 0); }
     public void resumeNow() {
-        prefs.edit().remove("pause_until").apply();
+        prefs.edit().remove("pause_until").putBoolean("trusted_pause", false).apply();
         trustedPause = false;
         reconnectActive();
     }
 
     /** Trusted Wi-Fi pause: disconnect WITHOUT blackholing (user opted in). */
     public void pauseForTrustedWifi() {
+        opGeneration++;
         trustedPause = true;
+        prefs.edit().putBoolean("trusted_pause", true).apply();
         exec.execute(() -> {
             recordSession();
+            intentionalDown = true;
             try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
             catch (Exception ignored) { }
             tunnelUp = false;
@@ -555,6 +600,7 @@ public final class VpnController {
     public long sessionStartMs() { return sessionStartMs; }
 
     private void onTunnelDropped() {
+        if (intentionalDown) { intentionalDown = false; return; }
         recordSession();
         sessionStartMs = 0;
         AppLog.log(app, "Tunnel dropped unexpectedly"
@@ -562,6 +608,7 @@ public final class VpnController {
         // Unexpected drop: fail closed immediately if kill switch is armed.
         if (!trustedPause && Logic.killAction(isKillSwitchOn(), false, false)
                 == Logic.KillAction.BLOCK_TRAFFIC) startBlackhole();
+        notifyState();
     }
 
     public Statistics statistics() {
@@ -582,7 +629,13 @@ public final class VpnController {
         try {
             if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(i);
             else app.startService(i);
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            // Fail-open must never be silent.
+            prefs.edit().putBoolean("kill_revoked", true).apply();
+            AppLog.log(app, "Kill switch could NOT start blocking: "
+                    + e.getClass().getSimpleName());
+            notifyState();
+        }
     }
 
     public void stopBlackhole() {
