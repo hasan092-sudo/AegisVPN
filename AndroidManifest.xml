@@ -70,8 +70,21 @@
             <intent-filter>
                 <action android:name="com.shahriar.vpn.NOTIFY_TOGGLE" />
                 <action android:name="com.shahriar.vpn.NOTIFY_PAUSE" />
+                <action android:name="com.shahriar.vpn.NOTIFY_DISCONNECT" />
+                <action android:name="com.shahriar.vpn.NOTIFY_RECONNECT" />
             </intent-filter>
         </receiver>
+
+        <!-- Foreground guardian: keeps watchdog alive after swipe-away -->
+        <service
+            android:name=".VpnGuardianService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the VPN watchdog alive in the background so a dropped tunnel reconnects and the kill switch never traps the user" />
+        </service>
 
         <service
             android:name=".WifiMonitorService"

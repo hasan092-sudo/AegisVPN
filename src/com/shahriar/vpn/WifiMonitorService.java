@@ -25,6 +25,7 @@ import android.os.IBinder;
 public final class WifiMonitorService extends Service {
     private ConnectivityManager.NetworkCallback callback;
     private String lastSsid = null;
+    private long lastEvalMs = 0;
 
     public static void sync(Context ctx) {
         Intent i = new Intent(ctx, WifiMonitorService.class);
@@ -76,9 +77,17 @@ public final class WifiMonitorService extends Service {
     private synchronized void evaluate() {
         AppSettings settings = new AppSettings(this);
         if (!settings.autoWifi()) return;
+        // onCapabilitiesChanged fires in bursts; throttle hard.
+        long now = System.currentTimeMillis();
+        if (now - lastEvalMs < 5000) return;
+        lastEvalMs = now;
+        // Never fight a timed pause the user chose.
+        if (getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
+                .getLong("pause_until", 0) > now) return;
         String ssid = currentSsid(this);
-        if (ssid != null && ssid.equals(lastSsid)) return;
-        lastSsid = ssid;
+        String key = ssid == null ? "<unknown>" : ssid;
+        if (key.equals(lastSsid)) return;
+        lastSsid = key;
         VpnController ctl = VpnController.get(this);
         boolean trusted = Logic.isTrustedSsid(ssid, settings.trustedSsids());
         if (trusted) {

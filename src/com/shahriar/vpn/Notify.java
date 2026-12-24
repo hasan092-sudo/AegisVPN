@@ -18,8 +18,13 @@ public final class Notify {
     public static final String ACTION_RECONNECT = "com.shahriar.vpn.NOTIFY_RECONNECT";
     private static final String CHANNEL = "vpn_status";
     private static final int ID = 42;
+    private static String lastKey = "";
 
     public static void update(Context ctx, String title, String text, boolean up) {
+        String cacheKey = title + "|" + text + "|" + up + "|"
+                + VpnController.get(ctx).uiState();
+        if (cacheKey.equals(lastKey)) return;
+        lastKey = cacheKey;
         if (!ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE)
                 .getBoolean("status_notification", true)) {
             cancel(ctx);
@@ -75,6 +80,7 @@ public final class Notify {
     }
 
     public static void cancel(Context ctx) {
+        lastKey = "";
         NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(ID);

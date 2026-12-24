@@ -187,6 +187,26 @@ public final class TestMain {
         check("Disconnect — restore internet".equals(
                 Logic.actionLabel(Logic.UiAction.DISCONNECT_RESTORE)), "restore label clear");
         check("Reconnect".equals(Logic.actionLabel(Logic.UiAction.RECONNECT)), "reconnect label");
+        // v1.5.0 bug-audit regressions
+        check(Logic.countryRank("Singapore") < Logic.countryRank("USA"),
+                "singapore nearer than usa from BD");
+        check(Logic.candidateScore(-1, Long.MAX_VALUE, "Singapore")
+                < Logic.candidateScore(-1, Long.MAX_VALUE, "USA"),
+                "no ping: failover prefers near server, not blind USA");
+        check(Logic.candidateScore(40, 0, "USA")
+                < Logic.candidateScore(-1, Long.MAX_VALUE, "Singapore"),
+                "fresh measured ping beats distance guess");
+        check(Logic.candidateScore(40, 7L*3600_000L, "USA") > 1000,
+                "stale ping ignored");
+        check(Logic.pingFresh(1000, 1000 + 3600_000L), "ping fresh within 6h");
+        check(!Logic.pingFresh(1000, 1000 + 7L*3600_000L), "ping stale after 6h");
+        check(Logic.farServerWarning("USA", true), "far server warning USA+near exists");
+        check(!Logic.farServerWarning("Singapore", true), "no warning for singapore");
+        check(!Logic.farServerWarning("USA", false), "no warning without near profile");
+        check(Logic.chooseMtu(new int[]{1280,1420,1500},
+                new boolean[]{true,true,true}) == 1420, "mtu choice capped at 1420");
+        String mtu1420 = Logic.applySettings(CONF, "", 1420, 25, false, true);
+        check("1420".equals(Logic.configValue(mtu1420, "MTU")), "auto mtu 1420 applied");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

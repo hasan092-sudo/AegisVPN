@@ -83,10 +83,12 @@ public final class AppSettings {
 
     public String applyTo(String conf) {
         // Tuned defaults: keepalive 25s keeps NAT mappings alive on mobile
-        // networks (fewer silent drops); auto-MTU 1280 avoids fragmentation
-        // blackholes on PPPoE/mobile paths. User values always win.
+        // networks (fewer silent drops); auto-MTU 1420 (WireGuard standard for a 1500 path;
+        // the old forced 1280 added ~11% packet overhead and slowed
+        // throughput). User values always win; 1280 stays available
+        // in Settings for paths that fragment.
         int ka = keepalive() > 0 ? keepalive() : 25;
-        int m = mtu() > 0 ? mtu() : (autoMtu() ? 1280 : 0);
+        int m = mtu() > 0 ? mtu() : (autoMtu() ? 1420 : 0);
         String dns = dnsValue();
         if (dns.isEmpty() && Logic.configValue(conf, "DNS") == null)
             dns = "1.1.1.1, 1.0.0.1"; // fast resolver, always through tunnel

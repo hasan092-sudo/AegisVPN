@@ -65,13 +65,13 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.4.1 — disconnect/restore always obvious + all-day reliability.
+ * Shahriar VPN v1.5.0 — bug-audit fix: swipe-away survival + speed.
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8;
-    public static final String VERSION = "1.4.1";
+    public static final String VERSION = "1.5.0";
     private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -93,6 +93,9 @@ public final class MainActivity extends Activity {
     private TextView statusTitle, statusSub, ipValue, ipSub;
     private TextView statDown, statUp, statSession, statHandshake;
     private LinearLayout homeProfiles, killBanner, homeActions;
+    private TextView speedTip;
+    private String homeProfilesSig = "";
+    private int pollGeneration = 0;
     private String homeActionState = "";
     private Ui.ToggleView killToggle;
     private TextView killState, alwaysOnText, healthText;
@@ -161,9 +164,10 @@ public final class MainActivity extends Activity {
                 && System.currentTimeMillis() - lastUnlockMs > tmo * 60000L) maybeAppLock();
     }
     @Override protected void onPause() {
-        lastUnlockMs = System.currentTimeMillis(); polling = false; super.onPause();
+        lastUnlockMs = System.currentTimeMillis(); polling = false; pollGeneration++; super.onPause();
     }
-    @Override protected void onDestroy() { polling = false; super.onDestroy(); }
+    @Override protected void onDestroy() { polling = false; pollGeneration++;
+        if (ctl != null) ctl.setListener(null); super.onDestroy(); }
 
     private void maybeAppLock() {
         if (!prefs.getBoolean("app_lock", false)) return;
@@ -456,6 +460,10 @@ public final class MainActivity extends Activity {
         TextView fastest = pillButton(root, "Fastest server — auto-select", false,
                 v -> fastestServer(true));
         fastest.setTextColor(Ui.ACCENT);
+        speedTip = tv("", 13.5f, Ui.AMBER, false);
+        speedTip.setPadding(dp(4), dp(10), dp(4), 0);
+        speedTip.setVisibility(View.GONE);
+        root.addView(speedTip);
 
         // Stats grid
         sectionTitle(root, "LIVE SESSION");
@@ -744,7 +752,7 @@ public final class MainActivity extends Activity {
                 + "Downloads about 10 MB.", 13.5f, Ui.MUTED, false));
         pillButton(speed, "Run speed test", true, v -> speedTest());
         pillButton(speed, "Speed test history", false, v -> speedHistory());
-        pillButton(speed, "Auto-probe best MTU", false, v -> mtuProbe());
+        pillButton(speed, "MTU help — why speed can stall", false, v -> mtuProbe());
         speedResult = tv("", 14.5f, Ui.MUTED, false);
         speed.addView(speedResult, rlp);
 
@@ -800,7 +808,7 @@ public final class MainActivity extends Activity {
                                 }).show());
         TextView mtuBtn = pillButton(set,
                 "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "profile default"),
-                false, v -> numberDialog("MTU (0 = profile default, typical 1280)",
+                false, v -> numberDialog("MTU (0 = auto 1420; use 1280 only if pages stall)",
                         settings.mtu(), val -> {
                             settings.setMtu(val);
                             ((TextView) v).setText("MTU: "
@@ -815,7 +823,7 @@ public final class MainActivity extends Activity {
                             ((TextView) v).setText("Persistent keepalive: "
                                     + (val > 0 ? val + "s" : "profile default"));
                         }));
-        switchRow(set, Ui.IconView.GAUGE, "Auto MTU (1280)",
+        switchRow(set, Ui.IconView.GAUGE, "Auto MTU (1420 — faster)",
                 "Avoids fragmentation blackholes on mobile/PPPoE paths",
                 settings.autoMtu(), on -> {
                     settings.setAutoMtu(on);
@@ -996,7 +1004,7 @@ public final class MainActivity extends Activity {
         pillButton(app, "Check for updates", false, v -> checkUpdate());
         pillButton(app, "Help & FAQ", false, v -> showHelp());
         pillButton(app, "About Shahriar VPN", false, v -> showAbout());
-        TextView ver = tv("Shahriar VPN v1.4.1  •  WireGuard  •  No ads, no tracking",
+        TextView ver = tv("Shahriar VPN v" + VERSION + "  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1035,12 +1043,14 @@ public final class MainActivity extends Activity {
         if (hero != null) {
             int health = ctl.health();
             boolean stale = health == VpnController.HEALTH_STALE;
+            boolean connectingHealth = health == VpnController.HEALTH_CONNECTING;
             hero.setState(health == VpnController.HEALTH_CONNECTED ? Ui.HeroView.ON
                     : blocked || stale ? Ui.HeroView.BLOCKED
                     : connecting ? Ui.HeroView.CONNECTING : Ui.HeroView.OFF);
             long pauseLeft = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
             statusTitle.setText(pauseLeft > 0 ? "Paused"
                     : health == VpnController.HEALTH_CONNECTED ? "Connected"
+                    : connectingHealth ? "Connecting…"
                     : stale ? "Reconnecting…"
                     : blocked ? "Blocked"
                     : connecting ? "Connecting…" : "Disconnected");
@@ -1089,6 +1099,17 @@ public final class MainActivity extends Activity {
             alwaysOnText.setText("Android Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
                     + "   •   Block without VPN: " + (ctl.isLockdown() ? "ON" : "OFF")
                     + "\nFor best protection keep both ON.");
+            if (speedTip != null && active != null) {
+                boolean nearExists = false;
+                for (ProfileStore.Profile pp : store.list())
+                    if (Logic.countryRank(pp.country) <= 3) nearExists = true;
+                boolean warn = Logic.farServerWarning(active.country, nearExists);
+                speedTip.setVisibility(warn ? View.VISIBLE : View.GONE);
+                if (warn) speedTip.setText("Speed tip: " + active.country
+                        + " is far from Bangladesh, so speed/ping will be slow. "
+                        + "Your Singapore/Japan profile will usually be much "
+                        + "faster — tap Fastest server above.");
+            }
             renderHomeProfiles(active);
             if (!up && ctl.lastError() != null && statHandshake != null)
                 statHandshake.setText("Error");
@@ -1110,6 +1131,14 @@ public final class MainActivity extends Activity {
 
     private void renderHomeProfiles(ProfileStore.Profile active) {
         if (homeProfiles == null) return;
+        // Rebuilding every chip on every refresh (watchdog tick) wasted
+        // CPU/battery; rebuild only when the list/active actually changes.
+        StringBuilder sig = new StringBuilder(active == null ? "-" : active.id);
+        for (ProfileStore.Profile pp : store.list())
+            sig.append('|').append(pp.id).append(pp.name).append(pp.country);
+        if (sig.toString().equals(homeProfilesSig)
+                && homeProfiles.getChildCount() > 0) return;
+        homeProfilesSig = sig.toString();
         homeProfiles.removeAllViews();
         List<ProfileStore.Profile> all = store.list();
         if (all.isEmpty()) {
@@ -1188,8 +1217,9 @@ public final class MainActivity extends Activity {
     private void startPolling() {
         if (polling) return;
         polling = true;
+        final int gen = ++pollGeneration;
         Executors.newSingleThreadExecutor().execute(() -> {
-            while (polling) {
+            while (polling && gen == pollGeneration) {
                 try {
                     if (ctl.isTunnelUp() && statDown != null) {
                         Statistics s = ctl.statistics();
@@ -1308,29 +1338,22 @@ public final class MainActivity extends Activity {
     private long pingProfile(ProfileStore.Profile p) {
         String ep = Logic.configValue(p.conf, "Endpoint");
         if (ep == null) return -1;
-        String host = ep;
-        int colon = ep.lastIndexOf(':');
-        if (colon > 0) host = ep.substring(0, colon);
-        host = host.replace("[", "").replace("]", "").trim();
-        long best = -1;
-        for (int i = 0; i < 2; i++) {
+        String host = Logic.endpointHost(ep);
+        try {
+            InetAddress addr = InetAddress.getByName(host); // resolve untimed
             long t0 = System.nanoTime();
             try (Socket sock = new Socket()) {
-                sock.connect(new InetSocketAddress(
-                        InetAddress.getByName(host), 443), 2500);
-                long ms = (System.nanoTime() - t0) / 1000000;
-                if (best < 0 || ms < best) best = ms;
-            } catch (Exception e) {
-                try {
-                    long t1 = System.nanoTime();
-                    if (InetAddress.getByName(host).isReachable(2500)) {
-                        long ms = (System.nanoTime() - t1) / 1000000;
-                        if (best < 0 || ms < best) best = ms;
-                    }
-                } catch (Exception ignored) { }
+                sock.connect(new InetSocketAddress(addr, 443), 1200);
+                return (System.nanoTime() - t0) / 1000000;
             }
+        } catch (Exception e) {
+            return -1;
         }
-        return best;
+    }
+
+    private void savePing(ProfileStore.Profile p, long ms) {
+        if (ms >= 0) prefs.edit().putLong("ping_" + p.id, ms)
+                .putLong("ping_at_" + p.id, System.currentTimeMillis()).apply();
     }
 
     private void pingAll() { pingList(store.list()); }
@@ -1338,10 +1361,12 @@ public final class MainActivity extends Activity {
     private void pingList(List<ProfileStore.Profile> all) {
         if (all.isEmpty()) { toast("No servers to ping"); return; }
         toast("Pinging " + all.size() + " servers…");
-        Executors.newSingleThreadExecutor().execute(() -> {
-            for (ProfileStore.Profile p : all) {
+        // Parallel: sequential pinging with timeouts took 20s+ for 4 servers.
+        java.util.concurrent.ExecutorService pool =
+                Executors.newFixedThreadPool(Math.max(1, Math.min(8, all.size())));
+        for (ProfileStore.Profile p : all) pool.execute(() -> {
                 long ms = pingProfile(p);
-                if (ms >= 0) prefs.edit().putLong("ping_" + p.id, ms).apply();
+                savePing(p, ms);
                 ui.post(() -> {
                     TextView v = pingViews.get(p.id);
                     if (v != null) {
@@ -1350,8 +1375,8 @@ public final class MainActivity extends Activity {
                                 : ms < 80 ? Ui.ACCENT : ms < 180 ? Ui.AMBER : Ui.DANGER);
                     }
                 });
-            }
         });
+        pool.shutdown();
     }
 
     private void fastestServer(boolean fromHome) {
@@ -1365,17 +1390,33 @@ public final class MainActivity extends Activity {
         }
         toast("Finding the fastest server…");
         Executors.newSingleThreadExecutor().execute(() -> {
-            ProfileStore.Profile best = null;
-            long bestMs = Long.MAX_VALUE;
-            for (ProfileStore.Profile p : all) {
+            java.util.concurrent.ConcurrentHashMap<String, Long> results =
+                    new java.util.concurrent.ConcurrentHashMap<>();
+            java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(all.size());
+            java.util.concurrent.ExecutorService pool =
+                    Executors.newFixedThreadPool(Math.max(1, Math.min(8, all.size())));
+            for (ProfileStore.Profile p : all) pool.execute(() -> {
                 long ms = pingProfile(p);
-                if (ms >= 0) prefs.edit().putLong("ping_" + p.id, ms).apply();
-                long shown = ms;
+                savePing(p, ms);
+                results.put(p.id, ms);
                 ui.post(() -> {
                     TextView v = pingViews.get(p.id);
-                    if (v != null) v.setText(shown < 0 ? "no reply" : shown + " ms");
+                    if (v != null) v.setText(ms < 0 ? "no reply" : ms + " ms");
                 });
-                if (ms >= 0 && ms < bestMs) { bestMs = ms; best = p; }
+                latch.countDown();
+            });
+            pool.shutdown();
+            try { latch.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (Exception ignored) { }
+            ProfileStore.Profile best = null;
+            long bestScore = Long.MAX_VALUE, bestMs = -1;
+            long now = System.currentTimeMillis();
+            for (ProfileStore.Profile p : all) {
+                long ms = results.containsKey(p.id) ? results.get(p.id) : -1;
+                long score = Logic.candidateScore(ms, ms >= 0 ? 0 : Long.MAX_VALUE,
+                        p.country);
+                if (score < bestScore) { bestScore = score; best = p; bestMs = ms; }
             }
             ProfileStore.Profile chosen = best;
             long chosenMs = bestMs;
@@ -1386,8 +1427,13 @@ public final class MainActivity extends Activity {
                 }
                 store.setActive(chosen.id);
                 AppLog.log(this, "Fastest server: " + chosen.name
-                        + " (" + chosenMs + " ms)");
-                toast("Fastest: " + chosen.name + " — " + chosenMs + " ms");
+                        + " (" + (chosenMs < 0 ? "nearest by distance" : chosenMs + " ms") + ")");
+                toast("Fastest: " + chosen.name
+                        + (chosenMs < 0 ? " (nearest)" : " — " + chosenMs + " ms"));
+                if (ctl.isTunnelUp() || ctl.isBlocked()) {
+                    toast("Switching to " + chosen.name + "…");
+                    ctl.connect(chosen);
+                }
                 if (fromHome) selectTab(0); else refresh();
             });
         });
@@ -2231,30 +2277,25 @@ public final class MainActivity extends Activity {
             .show();
     }
     private void mtuProbe() {
-        speedResult.setText("Probing path MTU (real packet-size test)…");
-        Executors.newSingleThreadExecutor().execute(() -> {
-            int[] cand = {1280, 1320, 1380, 1420, 1460, 1500};
-            boolean[] ok = new boolean[cand.length];
-            for (int i = 0; i < cand.length; i++) {
-                try {
-                    byte[] payload = new byte[Math.max(1, cand[i] - 28)];
-                    java.net.DatagramSocket ds = new java.net.DatagramSocket();
-                    ds.setSoTimeout(1200);
-                    InetAddress addr = InetAddress.getByName("1.1.1.1");
-                    ds.send(new java.net.DatagramPacket(payload, payload.length, addr, 53));
-                    byte[] buf = new byte[512];
-                    ds.receive(new java.net.DatagramPacket(buf, buf.length));
-                    ok[i] = true; ds.close();
-                } catch (Exception e) { ok[i] = false; }
-            }
-            int chosen = Logic.chooseMtu(cand, ok);
-            ui.post(() -> dialog().setTitle("MTU probe result")
-                .setMessage("Largest size that answered: " + chosen + ".\nWireGuard adds overhead, so the safe tunnel MTU is usually 1280–1420. Apply " + Math.min(chosen, 1420) + "?\n\nNote: some networks block these probes; if every size failed, keep Auto MTU.")
-                .setPositiveButton("Apply " + Math.min(chosen, 1420), (d, w) -> {
-                    settings.setMtu(Math.min(chosen, 1420));
-                    toast("MTU set — applies on next connect");
-                }).setNegativeButton("Keep current", null).show());
-        });
+        // Honest replacement for the old bogus UDP "probe" (garbage packets
+        // to 1.1.1.1:53 proved nothing about tunnel MTU).
+        dialog().setTitle("MTU and speed")
+            .setMessage("Auto MTU is now 1420 (WireGuard standard). The old "
+                    + "forced 1280 added packet overhead and slowed downloads.\n\n"
+                    + "If some sites stall or fail to load on your network, "
+                    + "set MTU 1280 in Settings → Connection. Otherwise keep "
+                    + "Auto MTU on.\n\n"
+                    + "Biggest speed factor is server distance: from "
+                    + "Bangladesh, Singapore is usually far faster than USA.")
+            .setPositiveButton("Keep Auto MTU 1420", (d, w) -> {
+                settings.setMtu(0); settings.setAutoMtu(true);
+                toast("Auto MTU 1420 — applies on next connect");
+            })
+            .setNeutralButton("Use 1280 (stall fix)", (d, w) -> {
+                settings.setMtu(1280);
+                toast("MTU 1280 — applies on next connect");
+            })
+            .setNegativeButton("Close", null).show();
     }
     private String settingsBackupJson() {
         return "{\"app\":\"ShahriarVPN\",\"version\":\"" + VERSION + "\""

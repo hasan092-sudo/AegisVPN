@@ -35,6 +35,8 @@ public final class VpnController {
     private volatile int reconnectAttempt = 0;
     private volatile long nextAttemptMs = 0;
     private volatile boolean switching = false;
+    private volatile String lastNotifiedKey = "";
+    private volatile long lastNetRecoverMs = 0;
     private final java.util.concurrent.ExecutorService exec =
             Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "vpn-ctl"); t.setDaemon(true); return t;
@@ -52,6 +54,11 @@ public final class VpnController {
     }
     private void notifyState() {
         Logic.UiState s = uiState();
+        // Do not re-post the notification every watchdog tick (CPU/battery
+        // and notification shade churn); only on a real state change.
+        String key = s + "|" + currentProfileName;
+        if (key.equals(lastNotifiedKey)) return;
+        lastNotifiedKey = key;
         Notify.update(app,
                 s == Logic.UiState.CONNECTED ? "Shahriar VPN — Connected"
                         : s == Logic.UiState.RECONNECTING ? "Shahriar VPN — Reconnecting"
@@ -77,13 +84,13 @@ public final class VpnController {
         if (pauseUntilMs() > System.currentTimeMillis()) return Logic.UiState.PAUSED;
         int h = health();
         if (h == HEALTH_CONNECTED) return Logic.UiState.CONNECTED;
-        if (h == HEALTH_STALE) return Logic.UiState.RECONNECTING;
+        if (h == HEALTH_STALE || h == HEALTH_CONNECTING) return Logic.UiState.RECONNECTING;
         if (h == HEALTH_BLOCKED) return Logic.UiState.BLOCKED;
         return Logic.UiState.OFF;
     }
 
     public static final int HEALTH_OFF = 0, HEALTH_CONNECTED = 1,
-            HEALTH_STALE = 2, HEALTH_BLOCKED = 3;
+            HEALTH_STALE = 2, HEALTH_BLOCKED = 3, HEALTH_CONNECTING = 4;
 
     /** Latest WireGuard handshake epoch millis, 0 if none. */
     public long handshakeEpochMs() {
@@ -112,7 +119,7 @@ public final class VpnController {
         long sessionAge = sessionStartMs > 0
                 ? (System.currentTimeMillis() - sessionStartMs) / 1000 : 9999;
         if (age >= 0 && age <= 150) return HEALTH_CONNECTED;
-        if (age < 0 && sessionAge <= 25) return HEALTH_CONNECTED; // first handshake pending
+        if (age < 0 && sessionAge <= 25) return HEALTH_CONNECTING; // never fake Connected
         return HEALTH_STALE;
     }
 
@@ -153,7 +160,7 @@ public final class VpnController {
                     try {
                         AppSettings as = new AppSettings(app);
                         long today = System.currentTimeMillis() / 86400000L;
-                        long used = new Usage(app).totalBytes();
+                        long used = new Usage(app).bytesToday();
                         Statistics st = statistics();
                         if (st != null) used += st.totalRx() + st.totalTx();
                         if (Logic.dataAlertDue(used, as.dataAlertMb(),
@@ -223,10 +230,13 @@ public final class VpnController {
         java.util.List<ProfileStore.Profile> pool = new java.util.ArrayList<>();
         for (ProfileStore.Profile cand : all) if (cand.inPool) pool.add(cand);
         if (pool.isEmpty()) { reconnectActive(); return; }
+        long nowMs = System.currentTimeMillis();
         for (ProfileStore.Profile cand : pool) {
             if (cand.id.equals(currentProfileId) && pool.size() > 1) continue;
-            long ping = prefs.getLong("ping_" + cand.id, 9999);
-            if (ping < bestPing) { bestPing = ping; next = cand; }
+            long ping = prefs.getLong("ping_" + cand.id, -1);
+            long pingAt = prefs.getLong("ping_at_" + cand.id, 0);
+            long score = Logic.candidateScore(ping, nowMs - pingAt, cand.country);
+            if (score < bestPing) { bestPing = score; next = cand; }
         }
         if (next == null) next = all.get(0);
         if (!new AppSettings(app).autoFailover() || next.id.equals(currentProfileId)) {
@@ -242,11 +252,18 @@ public final class VpnController {
         exec.execute(() -> {
             try {
                 recordSession();
-                try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
-                catch (Exception ignored) { }
+                // Start blackhole FIRST: Android allows one VPN, so this
+                // atomically replaces the dying tunnel with blocked
+                // traffic. (Old order — tunnel down, then blackhole —
+                // left a leak window with the real IP exposed.)
+                if (isKillSwitchOn()) {
+                    startBlackhole();
+                    Thread.sleep(600);
+                } else {
+                    try { backend.setState(tunnel, Tunnel.State.DOWN, null); }
+                    catch (Exception ignored) { }
+                }
                 tunnelUp = false;
-                if (isKillSwitchOn()) startBlackhole(); // no leak during switch
-                Thread.sleep(600);
                 lastReconnectMs = System.currentTimeMillis();
                 scheduleBackoff();
                 switching = false;
@@ -279,6 +296,19 @@ public final class VpnController {
             if (cm != null) cm.registerDefaultNetworkCallback(
                     new android.net.ConnectivityManager.NetworkCallback() {
                         @Override public void onAvailable(android.net.Network network) {
+                            // The VPN network itself becoming "default" is
+                            // not an underlying network change; treating it
+                            // as one caused false stale/failover churn.
+                            try {
+                                android.net.ConnectivityManager cm2 =
+                                        (android.net.ConnectivityManager) app
+                                        .getSystemService(Context.CONNECTIVITY_SERVICE);
+                                android.net.NetworkCapabilities cap = cm2 == null
+                                        ? null : cm2.getNetworkCapabilities(network);
+                                if (cap != null && cap.hasTransport(
+                                        android.net.NetworkCapabilities.TRANSPORT_VPN))
+                                    return;
+                            } catch (Exception ignored) { }
                             networkChangedMs = System.currentTimeMillis();
                             // Auto-connect on mobile data if user enabled it
                             if (new AppSettings(app).autoMobile()
@@ -294,7 +324,9 @@ public final class VpnController {
                             // tunnel is down (and not trusted-paused), reconnect.
                             if (prefs.getBoolean("desired_connected", false)
                                     && !trustedPause && !isTunnelUp()
+                                    && System.currentTimeMillis() - lastNetRecoverMs > 10000
                                     && android.net.VpnService.prepare(app) == null) {
+                                lastNetRecoverMs = System.currentTimeMillis();
                                 String id = prefs.getString("active", null);
                                 ProfileStore.Profile p = new ProfileStore(app).byId(id);
                                 if (p != null) {
@@ -305,6 +337,13 @@ public final class VpnController {
                         }
                     });
         } catch (Exception ignored) { }
+        // Restore persisted session identity after process death
+        // (swipe-away / OEM kill): status must not forget which server
+        // was connected or when the session started.
+        currentProfileId = prefs.getString("active", null);
+        ProfileStore.Profile restored = new ProfileStore(app).byId(currentProfileId);
+        if (restored != null) currentProfileName = restored.name;
+        sessionStartMs = prefs.getLong("session_start", 0);
         startWatchdog();
         GoBackend.setAlwaysOnCallback(() -> {
             // Android Always-on restarted our VPN service: reconnect last profile.
@@ -312,6 +351,34 @@ public final class VpnController {
             ProfileStore.Profile p = new ProfileStore(app).byId(id);
             if (p != null) connect(p);
         });
+        // Process (re)started while user wanted VPN: recover instead of
+        // sitting broken until the app is opened.
+        if (prefs.getBoolean("desired_connected", false)
+                && pauseUntilMs() <= System.currentTimeMillis()) {
+            VpnGuardianService.start(app);
+            exec.execute(() -> {
+                try { Thread.sleep(2000); } catch (Exception ignored) { }
+                recoverIfNeeded("process restart");
+            });
+        }
+    }
+
+    public void onGuardianStarted() {
+        if (prefs.getBoolean("desired_connected", false))
+            recoverIfNeeded("guardian start");
+    }
+
+    /** Verify tunnel truth; reconnect/failover if wanted but not healthy. */
+    public void recoverIfNeeded(String why) {
+        if (!prefs.getBoolean("desired_connected", false) || trustedPause
+                || switching) return;
+        if (pauseUntilMs() > System.currentTimeMillis()) return;
+        if (android.net.VpnService.prepare(app) != null) return;
+        int h = health();
+        if (h == HEALTH_CONNECTED || h == HEALTH_CONNECTING) return;
+        AppLog.log(app, "Recovery (" + why + "): health=" + h + " — reconnecting");
+        if (h == HEALTH_STALE || h == HEALTH_BLOCKED) failover();
+        else reconnectActive();
     }
 
     public static synchronized VpnController get(Context ctx) {
@@ -360,8 +427,9 @@ public final class VpnController {
                 lastError = null;
                 currentProfileId = p.id;
                 currentProfileName = p.name;
-                stopBlackhole();
-                Thread.sleep(350); // let the blackhole TUN release first
+                // Do NOT stop the blackhole first: that opened a leak
+                // window (real IP visible) on every reconnect. Bringing
+                // the WireGuard TUN up replaces the blackhole atomically.
                 String effective = new AppSettings(app).applyTo(p.conf);
                 Config config = Config.parse(new ByteArrayInputStream(
                         effective.getBytes(StandardCharsets.UTF_8)));
@@ -369,6 +437,9 @@ public final class VpnController {
                 tunnelUp = true;
                 trustedPause = false;
                 sessionStartMs = System.currentTimeMillis();
+                prefs.edit().putLong("session_start", sessionStartMs).apply();
+                stopBlackhole(); // TUN already replaced it; stop its service
+                VpnGuardianService.start(app);
                 AppLog.log(app, "Connected: " + p.name);
                 prefs.edit().putString("active", p.id)
                         .putBoolean("desired_connected", true)
@@ -400,7 +471,9 @@ public final class VpnController {
             catch (Exception ignored) { }
             tunnelUp = false;
             sessionStartMs = 0;
+            prefs.edit().remove("session_start").apply();
             stopBlackhole();
+            VpnGuardianService.stop(app);
             AppLog.log(app, "Disconnected by user — internet restored "
                     + "(real IP visible, kill switch re-arms on next connect)");
             notifyState();
@@ -430,6 +503,7 @@ public final class VpnController {
             } catch (Exception ignored) { }
             tunnelUp = false;
             sessionStartMs = 0;
+            prefs.edit().remove("session_start").apply();
             AppLog.log(app, "Disconnected by user"
                     + (isKillSwitchOn() ? " (kill switch blocking)" : ""));
             prefs.edit().putBoolean("desired_connected", false).apply();

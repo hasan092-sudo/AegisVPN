@@ -241,7 +241,7 @@ public final class Logic {
         return limitMb>0 && usedBytes>=limitMb*1024L*1024L && lastAlertDay!=today;
     }
     public static int chooseMtu(int[] candidates,boolean[] ok){
-        int best=1280; for(int i=0;i<candidates.length;i++) if(ok[i]&&candidates[i]>best) best=candidates[i];
+        int best=1280; for(int i=0;i<candidates.length;i++) if(ok[i]&&candidates[i]>best&&candidates[i]<=1420) best=candidates[i];
         return best;
     }
     public static boolean matchesSearch(String hay,String q){
@@ -437,6 +437,41 @@ public final class Logic {
             d.suggestedName = d.host.isEmpty() ? "My VPN" : "Server · " + d.host;
         }
         return d;
+    }
+
+    /** Distance rank from Bangladesh (lower = nearer = usually faster).
+     *  Used only when measured ping is missing/stale; never shown as speed. */
+    public static int countryRank(String country) {
+        if (country == null) return 50;
+        switch (country.trim().toLowerCase(Locale.ROOT)) {
+            case "singapore": return 1;
+            case "hong kong": return 2;
+            case "japan": return 3;
+            case "india": return 4;
+            case "thailand": case "malaysia": case "indonesia": return 5;
+            case "south korea": case "taiwan": case "vietnam": case "philippines": return 6;
+            case "australia": case "uae": return 8;
+            case "netherlands": case "germany": case "france": case "united kingdom":
+            case "switzerland": case "poland": case "romania": case "norway": return 12;
+            case "canada": return 15;
+            case "usa": return 16;
+            case "mexico": return 18;
+            default: return 50;
+        }
+    }
+    /** Failover/fastest choice score: fresh measured ping wins; missing or
+     *  stale ping falls back to distance rank so a far server (USA) is not
+     *  picked blindly over a near one (Singapore). Lower is better. */
+    public static long candidateScore(long pingMs, long pingAgeMs, String country) {
+        if (pingMs >= 0 && pingAgeMs >= 0 && pingAgeMs <= 6L*3600_000L) return pingMs;
+        return 1000L + countryRank(country) * 100L;
+    }
+    public static boolean pingFresh(long pingAtMs, long nowMs) {
+        return pingAtMs > 0 && nowMs - pingAtMs <= 6L*3600_000L;
+    }
+    /** Honest speed guidance: far server selected while a near one exists. */
+    public static boolean farServerWarning(String activeCountry, boolean nearProfileExists) {
+        return nearProfileExists && countryRank(activeCountry) >= 12;
     }
 
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {

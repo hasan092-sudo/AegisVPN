@@ -83,6 +83,14 @@ public final class Usage {
         return c.getTimeInMillis();
     }
 
+    /** Bytes recorded today only (data alert must not use all-time total). */
+    public long bytesToday() {
+        long today = startOfDay(System.currentTimeMillis());
+        long t = 0;
+        for (Session s : sessions())
+            if (s.startMs >= today) t += s.rx + s.tx;
+        return t;
+    }
     public long totalBytes() {
         long t = 0;
         for (Session s : sessions()) t += s.rx + s.tx;
