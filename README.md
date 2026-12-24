@@ -1,4 +1,4 @@
-# Shahriar VPN (Android) v1.5.1
+# Shahriar VPN (Android) v1.6.0
 
 Shahriar's own WireGuard VPN client. English UI, obsidian violet->cyan identity (S-shield logo, animated
 aurora + dotted world map, glass cards), no ads,
@@ -90,3 +90,37 @@ parallel ping with freshness, failover prefers fresh ping then nearest
 country (Singapore over USA from Bangladesh), far-server speed tip,
 notification/UI refresh churn removed, data alert counts today only,
 boot respects pause/kill-suspended, Wi-Fi monitor throttled.
+
+
+## v1.6.0 premium quality pass (2026-12-24)
+
+Skills applied with concrete rules: ui_design_impeccable (refinement
+preserves identity, hero moment, restraint), ui-ux-pro-max (touch targets,
+no emoji icons, loading feedback), mobile-design-android / M3 Expressive
+(spatial spring for position/scale, critically-damped effects for
+colour/alpha, pill nav indicator, reduced-motion respect),
+ui-ux-design-system (token layering in Ui.java), motion-design-craft
+(durations: micro 180ms, enter 380ms, exit 260ms, stagger 45ms capped),
+a11y-contrast-master (FAINT/light accent text raised to >=4.5:1),
+android_app_release_acceptance_gate (acceptance checks, escape in every
+blocked state, phone-only items labelled), android-emulator-testing
+(no KVM in VM: JVM tests + labelled mocks, phone paths untested).
+
+- Animation: direction-aware tab transitions, staggered card entrances,
+  nav icon spring, hero ring colour morph between
+  off/connecting/connected/blocked/paused (new paused state with pause
+  bars), status cross-fade, splash logo spring-in, graph bar growth,
+  ripple + spring press feedback on buttons/nav. All respect Android
+  Remove-animations.
+- Background: cached paints/dotted map (no per-frame allocation), slower
+  aurora drift, vignette depth, pauses off-screen.
+- Backend: ProfileStore in-memory cache (was reading every .conf from disk
+  on every refresh), profile-list/usage rebuild signature guards, stats
+  polling executor reused (was leaking a thread per resume), startup
+  auto-label moved off main thread.
+- Per-device identity: each install auto-generates its own ID
+  (ShahriarVPN-XXXX, shown in Settings/About/onboarding) and a guided
+  "Get your free config" wizard (open Proton account/Downloads, name the
+  config with this phone's ID, Free config, import). Honest limit: the
+  app cannot create Proton accounts/configs automatically; each phone
+  needs its own free config and .conf/private keys must never be shared.

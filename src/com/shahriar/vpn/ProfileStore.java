@@ -24,6 +24,7 @@ public final class ProfileStore {
     }
 
     private static final Object LOCK = new Object();
+    private static List<Profile> cache; // invalidated on add/save/delete
     private final File dir;
     private final SharedPreferences prefs;
 
@@ -35,7 +36,19 @@ public final class ProfileStore {
 
     public SharedPreferences prefs() { return prefs; }
 
+    private static Profile copy(Profile p) {
+        Profile c = new Profile();
+        c.id = p.id; c.name = p.name; c.country = p.country; c.conf = p.conf;
+        c.favourite = p.favourite; c.order = p.order; c.inPool = p.inPool;
+        return c;
+    }
     public List<Profile> list() {
+      synchronized (LOCK) {
+        if (cache != null) {
+            List<Profile> out = new ArrayList<>();
+            for (Profile p : cache) out.add(copy(p));
+            return out;
+        }
         List<Profile> out = new ArrayList<>();
         File[] files = dir.listFiles((d, n) -> n.endsWith(".conf"));
         if (files == null) return out;
@@ -61,7 +74,10 @@ public final class ProfileStore {
         }
         out.sort((a,b)-> a.favourite!=b.favourite ? (a.favourite?-1:1)
                 : a.order!=b.order ? Integer.compare(a.order,b.order) : a.id.compareTo(b.id));
+        cache = new ArrayList<>();
+        for (Profile p : out) cache.add(copy(p));
         return out;
+      }
     }
 
     public Profile add(String name, String country, String conf) throws Exception {
@@ -77,6 +93,7 @@ public final class ProfileStore {
         Profile p = new Profile();
         p.id = Logic.tunnelId(n);
         p.name = name; p.country = country; p.conf = conf;
+        cache = null;
         save(p);
         return p;
       }
@@ -100,6 +117,7 @@ public final class ProfileStore {
             out.getFD().sync();
         }
         if (!tmp.renameTo(mf)) { tmp.delete(); throw new java.io.IOException("meta save failed"); }
+        cache = null;
       }
     }
 
@@ -108,6 +126,7 @@ public final class ProfileStore {
         if (p.id == null || !p.id.matches("shahriar\\d+")) return;
         new File(dir, p.id + ".conf").delete();
         new File(dir, p.id + ".meta").delete();
+        cache = null;
         if (p.id.equals(activeId())) prefs.edit().remove("active").commit();
       }
     }

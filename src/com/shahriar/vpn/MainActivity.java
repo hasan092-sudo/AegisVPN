@@ -65,13 +65,13 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Shahriar VPN v1.5.1 — second adversarial audit fix: swipe-away survival + speed.
+ * Shahriar VPN v1.6.0 — premium quality pass: UI/background/animation/backend (skills applied).
  * Bottom navigation: Home / Profiles / Tools / Settings.
  * Every v1.0 feature kept wired; premium client features added for real.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8;
-    public static final String VERSION = "1.5.1";
+    public static final String VERSION = "1.6.0";
     private static final String[] TAB_NAMES = {"Home", "Profiles", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -113,6 +113,12 @@ public final class MainActivity extends Activity {
     private final Set<String> selectedIds = new HashSet<>();
     private LinearLayout batchBar;
     private long lastUnlockMs = 0;
+    private String profileListSig = "";
+    private long lastUsageRefreshMs = 0;
+    private static final java.util.concurrent.ExecutorService POLL_EXEC =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "vpn-stats"); t.setDaemon(true); return t;
+            });
     private boolean lockPending = false;
     private boolean pendingConnect = false;
 
@@ -123,16 +129,22 @@ public final class MainActivity extends Activity {
         ctl = VpnController.get(this);
         settings = new AppSettings(this);
         prefs = getSharedPreferences("shahriar_vpn", MODE_PRIVATE);
-        // Auto-label older profiles whose country was never set (detected, not guessed)
-        for (ProfileStore.Profile prof : store.list()) {
-            if (prof.country.isEmpty()) {
-                Logic.Detected det = Logic.detectServer(prof.conf, prof.name);
-                if (det.known()) {
-                    prof.country = det.country;
-                    try { store.save(prof); } catch (Exception ignored) { }
+        // Auto-label older profiles (detected, not guessed) off main thread
+        // so cold launch stays instant.
+        Executors.newSingleThreadExecutor().execute(() -> {
+            boolean changed = false;
+            for (ProfileStore.Profile prof : store.list()) {
+                if (prof.country.isEmpty()) {
+                    Logic.Detected det = Logic.detectServer(prof.conf, prof.name);
+                    if (det.known()) {
+                        prof.country = det.country;
+                        try { store.save(prof); changed = true; }
+                        catch (Exception ignored) { }
+                    }
                 }
             }
-        }
+            if (changed) ui.post(this::refresh);
+        });
         ctl.setListener(() -> ui.post(() -> { connecting = false; refresh(); }));
         WifiMonitorService.sync(this);
         buildShell();
@@ -236,6 +248,7 @@ public final class MainActivity extends Activity {
             item.addView(label);
             item.setContentDescription(TAB_NAMES[i] + " tab");
             item.setMinimumHeight(dp(56));
+            Ui.addRipple(item, 16);
             item.setOnClickListener(v -> { haptic(v); selectTab(idx); });
             navItems.add(item);
             navBar.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -255,11 +268,24 @@ public final class MainActivity extends Activity {
         snp.setMargins(0, dp(16), 0, 0);
         splash.addView(splashName, snp);
         root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
-        splash.animate().alpha(0f).setStartDelay(650).setDuration(420)
-                .withEndAction(() -> root.removeView(splash)).start();
+        if (Ui.reducedMotion(this)) {
+            root.removeView(splash);
+        } else {
+            View logo = splash.getChildAt(0);
+            logo.setScaleX(0.82f); logo.setScaleY(0.82f); logo.setAlpha(0f);
+            logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420)
+                    .setInterpolator(Ui.spring()).start();
+            splashName.setAlpha(0f);
+            splashName.animate().alpha(1f).setStartDelay(140).setDuration(300)
+                    .setInterpolator(Ui.effects()).start();
+            splash.animate().alpha(0f).setStartDelay(720).setDuration(320)
+                    .setInterpolator(Ui.effects())
+                    .withEndAction(() -> root.removeView(splash)).start();
+        }
     }
 
     private void selectTab(int idx) {
+        int prev = tab;
         tab = idx;
         for (int i = 0; i < navItems.size(); i++) {
             LinearLayout item = (LinearLayout) navItems.get(i);
@@ -271,13 +297,29 @@ public final class MainActivity extends Activity {
             label.setTextColor(sel ? Ui.TEXT : Ui.MUTED);
             label.setTypeface(sel ? Ui.medium() : Ui.regular());
         }
+        if (!Ui.reducedMotion(this) && idx != prev) {
+            View icon = ((LinearLayout) navItems.get(idx)).getChildAt(0);
+            icon.setScaleX(0.78f); icon.setScaleY(0.78f);
+            icon.animate().scaleX(1f).scaleY(1f)
+                    .setDuration(Logic.MOTION_PAGE_MS)
+                    .setInterpolator(Ui.spring()).start();
+        }
+        profileListSig = ""; lastUsageRefreshMs = 0; // fresh page, force render
         content.removeAllViews();
         View page = idx == 0 ? buildHome() : idx == 1 ? buildProfiles()
                 : idx == 2 ? buildTools() : buildSettings();
-        page.setAlpha(0f);
-        page.setTranslationY(dp(14));
         content.addView(page, new FrameLayout.LayoutParams(-1, -1));
-        page.animate().alpha(1f).translationY(0).setDuration(260).start();
+        if (!Ui.reducedMotion(this)) {
+            int dir = idx >= prev ? 1 : -1;
+            page.setAlpha(0f);
+            page.setTranslationX(dp(26) * dir);
+            page.animate().alpha(1f).translationX(0)
+                    .setDuration(Logic.MOTION_PAGE_MS)
+                    .setInterpolator(Ui.effects()).start();
+            if (page instanceof ScrollView
+                    && ((ScrollView) page).getChildAt(0) instanceof LinearLayout)
+                Ui.staggerIn((LinearLayout) ((ScrollView) page).getChildAt(0));
+        }
         refresh();
     }
 
@@ -335,11 +377,10 @@ public final class MainActivity extends Activity {
         b.setClickable(true);
         b.setContentDescription(s);
         b.setMinimumHeight(dp(52));
+        Ui.addRipple(b, 16);
         b.setOnClickListener(v -> {
             haptic(v);
-            v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90)
-                    .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(140).start()).start();
+            Ui.pressFeedback(v);
             click.onClick(v);
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -443,9 +484,7 @@ public final class MainActivity extends Activity {
         hero.setContentDescription("Connect or disconnect VPN");
         hero.setOnClickListener(v -> {
             haptic(v);
-            v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(100)
-                    .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(180).start()).start();
+            Ui.pressFeedback(v);
             onConnectTap();
         });
         statusTitle = tv("Disconnected", 21, Ui.TEXT, true);
@@ -1034,6 +1073,14 @@ public final class MainActivity extends Activity {
         pillButton(app, "Export settings backup (no private keys)", false, v -> exportBackup());
         pillButton(app, "Import settings backup", false, v -> pickFile("application/json", REQ_BACKUP));
         pillButton(app, "Check for updates", false, v -> checkUpdate());
+        pillButton(app, "Get your free config (guided setup)", false, v -> protonGuide());
+        TextView devId = tv("This phone's ID: " + deviceId()
+                + "\nEach phone gets its own ID and its own free config. "
+                + "Never share a .conf file or private key.",
+                13, Ui.MUTED, false);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.setMargins(dp(4), dp(12), dp(4), 0);
+        app.addView(devId, dlp);
         pillButton(app, "Help & FAQ", false, v -> showHelp());
         pillButton(app, "About Shahriar VPN", false, v -> showAbout());
         TextView ver = tv("Shahriar VPN v" + VERSION + "  •  WireGuard  •  No ads, no tracking",
@@ -1076,16 +1123,28 @@ public final class MainActivity extends Activity {
             int health = ctl.health();
             boolean stale = health == VpnController.HEALTH_STALE;
             boolean connectingHealth = health == VpnController.HEALTH_CONNECTING;
-            hero.setState(health == VpnController.HEALTH_CONNECTED ? Ui.HeroView.ON
-                    : blocked || stale ? Ui.HeroView.BLOCKED
-                    : connecting ? Ui.HeroView.CONNECTING : Ui.HeroView.OFF);
             long pauseLeft = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
-            statusTitle.setText(pauseLeft > 0 ? "Paused"
+            hero.setState(pauseLeft > 0 ? Ui.HeroView.PAUSED
+                    : health == VpnController.HEALTH_CONNECTED ? Ui.HeroView.ON
+                    : blocked || stale ? Ui.HeroView.BLOCKED
+                    : connecting || connectingHealth ? Ui.HeroView.CONNECTING
+                    : Ui.HeroView.OFF);
+            String newStatus = pauseLeft > 0 ? "Paused"
                     : health == VpnController.HEALTH_CONNECTED ? "Connected"
                     : connectingHealth ? "Connecting…"
                     : stale ? "Reconnecting…"
                     : blocked ? "Blocked"
-                    : connecting ? "Connecting…" : "Disconnected");
+                    : connecting ? "Connecting…" : "Disconnected";
+            if (!newStatus.equals(statusTitle.getText().toString())) {
+                statusTitle.setText(newStatus);
+                if (!Ui.reducedMotion(this)) {
+                    statusTitle.setAlpha(0.25f);
+                    statusTitle.setTranslationY(dp(6));
+                    statusTitle.animate().alpha(1f).translationY(0)
+                            .setDuration(Logic.MOTION_PAGE_MS)
+                            .setInterpolator(Ui.effects()).start();
+                }
+            }
             statusTitle.setTextColor(health == VpnController.HEALTH_CONNECTED ? Ui.ACCENT2
                     : stale ? Ui.AMBER : blocked ? Ui.DANGER : Ui.TEXT);
             if (healthText != null) {
@@ -1146,8 +1205,26 @@ public final class MainActivity extends Activity {
             if (!up && ctl.lastError() != null && statHandshake != null)
                 statHandshake.setText("Error");
         }
-        if (profileList != null && tab == 1) renderProfileList(active);
-        if (graph != null && tab == 2) refreshUsage();
+        if (profileList != null && tab == 1) {
+            StringBuilder sig = new StringBuilder(profileQuery)
+                    .append(selectMode).append(selectedIds);
+            for (ProfileStore.Profile pp : store.list())
+                sig.append('|').append(pp.id).append(pp.name).append(pp.country)
+                   .append(pp.favourite).append(pp.inPool)
+                   .append(prefs.getLong("ping_" + pp.id, -1));
+            sig.append(active == null ? "-" : active.id);
+            if (!sig.toString().equals(profileListSig)) {
+                profileListSig = sig.toString();
+                renderProfileList(active);
+            }
+        }
+        if (graph != null && tab == 2) {
+            long now = System.currentTimeMillis();
+            if (now - lastUsageRefreshMs > 5000) {
+                lastUsageRefreshMs = now;
+                refreshUsage();
+            }
+        }
         ctl.notifyState();
     }
 
@@ -1165,7 +1242,9 @@ public final class MainActivity extends Activity {
         List<ProfileStore.Profile> all = store.list();
         if (all.isEmpty()) {
             homeProfiles.addView(emptyState("No server yet",
-                    "Add a Proton free or your own WireGuard profile in the Servers tab."));
+                    "Get your own free config with the guided setup — "
+                    + "this phone's ID is " + deviceId() + "."));
+            pillButton(homeProfiles, "Get your free config", true, v -> protonGuide());
             return;
         }
         for (ProfileStore.Profile p : all)
@@ -1180,7 +1259,10 @@ public final class MainActivity extends Activity {
         List<ProfileStore.Profile> all = store.list();
         if (all.isEmpty()) {
             profileList.addView(emptyState("No servers added",
-                    "Import a .conf file, QR image, or paste a config below."));
+                    "Import a .conf file, QR image, or paste a config below. "
+                    + "Each phone needs its own free config — never share one."));
+            pillButton(profileList, "Get your free config (guided setup)",
+                    true, v -> protonGuide());
             return;
         }
         int shown = 0;
@@ -1240,7 +1322,7 @@ public final class MainActivity extends Activity {
         if (polling) return;
         polling = true;
         final int gen = ++pollGeneration;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        POLL_EXEC.execute(() -> {
             while (polling && gen == pollGeneration) {
                 try {
                     if (ctl.isTunnelUp() && statDown != null) {
@@ -2086,18 +2168,47 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** This install's own ID, generated once. Every phone gets a different
+     *  one, so each device creates and names its OWN free config. */
+    private String deviceId() {
+        String id = prefs.getString("device_id", null);
+        if (!Logic.validDeviceId(id)) {
+            id = Logic.formatDeviceId(new java.security.SecureRandom().nextInt());
+            prefs.edit().putString("device_id", id).commit();
+        }
+        return id;
+    }
+    private void openUrl(String url) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+        catch (Exception e) { toast("Could not open browser: " + e.getMessage()); }
+    }
+    /** Guided own-config setup. Honest limit: the app cannot create a
+     *  Proton account/config for you — that is per user on Proton's site.
+     *  Each phone needs its own free config; never share a .conf. */
     private void protonGuide() {
-        dialog().setTitle("How to get a Proton free .conf")
-                .setMessage("1. Create a free account at account.protonvpn.com (no card needed).\n\n"
-                        + "2. Go to Downloads → WireGuard configuration.\n\n"
-                        + "3. Choose Free config, pick a country (Singapore, Japan, USA, "
-                        + "Canada and more), platform Android, VPN Accelerator ON, "
-                        + "port forwarding OFF, then Create/Download.\n\n"
-                        + "4. Come back here and import the .conf file.\n\n"
-                        + "5. Tap the ring to connect. With Kill Switch ON, your real IP "
-                        + "will not leak even if the VPN drops.\n\n"
-                        + "Remember: the .conf file contains your private key — never share it.")
-                .setPositiveButton("Got it", null).show();
+        String id = deviceId();
+        dialog().setTitle("Get your free config")
+            .setMessage("This phone's ID: " + id + "\n\n"
+                + "Every phone needs its OWN free config. Never share a .conf "
+                + "file — it contains a private key, like a password.\n\n"
+                + "Step 1 — Tap \u201cOpen Proton account\u201d and create a free "
+                + "account (Free plan, no card).\n\n"
+                + "Step 2 — Go to Downloads \u2192 WireGuard configuration.\n\n"
+                + "Step 3 — Name the config exactly: " + id + "\n"
+                + "Choose Free config (not Standard), pick a free server "
+                + "(Singapore is fastest from Bangladesh; Japan/USA also free), "
+                + "platform Android, VPN Accelerator ON, port forwarding OFF, "
+                + "then Create / Download.\n\n"
+                + "Step 4 — Come back here: Servers tab \u2192 import the .conf "
+                + "file. The app auto-detects the server and country.\n\n"
+                + "Step 5 — Tap the ring on Home to connect, then run "
+                + "Tools \u2192 Kill Switch Test to prove BLOCKED.")
+            .setPositiveButton("Open Proton account",
+                    (d, w) -> openUrl("https://account.protonvpn.com"))
+            .setNeutralButton("Open Downloads",
+                    (d, w) -> openUrl("https://account.protonvpn.com/downloads"))
+            .setNegativeButton("Later", null)
+            .show();
     }
 
     // ---------------- checks & tests ----------------
@@ -2460,7 +2571,8 @@ public final class MainActivity extends Activity {
     private void showOnboarding() {
         if (isFinishing() || isDestroyed() || lockPending) return;
         dialog().setTitle("Welcome to Shahriar VPN")
-            .setMessage("1. Add a server: Servers tab → import a Proton free .conf (guide inside) or your own WireGuard profile.\n\n"
+            .setMessage("This phone's ID: " + deviceId() + "\n\n"
+                + "1. Add a server: tap Proton guide below for step-by-step free config setup. Each phone needs its OWN config — never share a .conf file.\n\n"
                 + "2. Tap the ring on Home to connect. Pick countries yourself — nothing random.\n\n"
                 + "3. Kill Switch ON means: if the VPN drops, internet stops so your real IP never shows. Prove it in Tools → Kill Switch Test.\n\n"
                 + "4. Also turn ON Android Settings → VPN → Shahriar VPN → Always-on + Block connections without VPN for maximum protection.\n\n"
@@ -2485,7 +2597,8 @@ public final class MainActivity extends Activity {
     }
     private void showAbout() {
         dialog().setTitle("About Shahriar VPN")
-            .setMessage("Version " + VERSION + "\nEngineered by Shahriar Hasan\n\n"
+            .setMessage("Version " + VERSION + "\nThis phone's ID: " + deviceId()
+                + "\nEngineered by Shahriar Hasan\n\n"
                 + "Real WireGuard tunnel, fail-closed Kill Switch with built-in proof test, fastest-server auto-select, failover, split tunneling, leak/speed tests.\n\n"
                 + "No ads. No tracking. No account. Profiles and private keys never leave this phone.")
             .setPositiveButton("Close", null)

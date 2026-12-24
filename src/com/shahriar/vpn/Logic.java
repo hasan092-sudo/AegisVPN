@@ -581,6 +581,57 @@ public final class Logic {
         return nearProfileExists && countryRank(activeCountry) >= 12;
     }
 
+    // ---- Motion tokens (motion-design-craft + M3 Expressive, adapted) ----
+    // Durations: micro 150-250ms, enter 350-600, exit ~70% of enter,
+    // stagger 40-60ms between list items, capped so long lists never crawl.
+    public static final int MOTION_MICRO_MS = 180;
+    public static final int MOTION_ENTER_MS = 380;
+    public static final int MOTION_EXIT_MS = 260;
+    public static final int MOTION_PAGE_MS = 340;
+    public static long staggerDelayMs(int index) {
+        if (index <= 0) return 0;
+        return Math.min(index * 45L, 360L);
+    }
+    /** Ease-out cubic: entering elements land softly. Input clamped 0..1. */
+    public static float easeOutCubic(float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        float u = 1f - t;
+        return 1f - u * u * u;
+    }
+    /** Slightly under-damped settle for spatial motion; overshoot <10%. */
+    public static float springSettle(float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        return (float) (1.0 - Math.exp(-6.0 * t) * Math.cos(6.0 * t));
+    }
+    /** Blend two ARGB colours; t clamped. Effects (colour) never overshoot. */
+    public static int blendArgb(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        int r = (int) (((a >> 16) & 0xFF) + (((b >> 16) & 0xFF) - ((a >> 16) & 0xFF)) * t);
+        int g = (int) (((a >> 8) & 0xFF) + (((b >> 8) & 0xFF) - ((a >> 8) & 0xFF)) * t);
+        int bl = (int) ((a & 0xFF) + ((b & 0xFF) - (a & 0xFF)) * t);
+        int al = (int) (((a >>> 24) & 0xFF) + (((b >>> 24) & 0xFF) - ((a >>> 24) & 0xFF)) * t);
+        return (al << 24) | (r << 16) | (g << 8) | bl;
+    }
+
+    // Per-device identity: each install gets its own ID so every phone
+    // creates/names its OWN free config (configs/keys are never shared).
+    private static final String DEVICE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    public static String formatDeviceId(int seed) {
+        StringBuilder sb = new StringBuilder("ShahriarVPN-");
+        int x = seed;
+        for (int i = 0; i < 4; i++) {
+            sb.append(DEVICE_ALPHABET.charAt(Math.floorMod(x, DEVICE_ALPHABET.length())));
+            x /= DEVICE_ALPHABET.length();
+        }
+        return sb.toString();
+    }
+    public static boolean validDeviceId(String s) {
+        if (s == null || !s.startsWith("ShahriarVPN-") || s.length() != 16) return false;
+        for (int i = 12; i < 16; i++)
+            if (DEVICE_ALPHABET.indexOf(s.charAt(i)) < 0) return false;
+        return true;
+    }
+
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
         if (ssid == null || trusted == null) return false;
         String s = ssid.replace("\"", "").trim();

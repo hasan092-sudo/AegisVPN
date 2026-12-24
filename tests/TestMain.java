@@ -254,6 +254,29 @@ public final class TestMain {
         check(Logic.configProblem(CONF.replace(
                 "PrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=",
                 "PrivateKey =")) != null, "empty private key rejected");
+        // v1.6.0 motion tokens
+        check(Logic.staggerDelayMs(0) == 0 && Logic.staggerDelayMs(2) == 90
+                && Logic.staggerDelayMs(100) == 360, "stagger capped");
+        check(Logic.easeOutCubic(0f) == 0f && Logic.easeOutCubic(1f) == 1f
+                && Logic.easeOutCubic(0.5f) > 0.8f, "ease-out lands soft");
+        check(Logic.easeOutCubic(-1f) == 0f && Logic.easeOutCubic(2f) == 1f,
+                "ease input clamped");
+        check(Math.abs(Logic.springSettle(1f) - 1f) < 0.01f
+                && Logic.springSettle(0f) == 0f, "spring settles at target");
+        float maxSpring = 0f;
+        for (int i = 0; i <= 100; i++)
+            maxSpring = Math.max(maxSpring, Logic.springSettle(i / 100f));
+        check(maxSpring < 1.10f, "spring overshoot under 10 percent");
+        check(Logic.blendArgb(0xFF000000, 0xFFFFFFFF, 0f) == 0xFF000000
+                && Logic.blendArgb(0xFF000000, 0xFFFFFFFF, 1f) == 0xFFFFFFFF
+                && Logic.blendArgb(0xFF000000, 0xFFFFFFFF, 5f) == 0xFFFFFFFF,
+                "colour blend clamped, no overshoot");
+        check(Logic.MOTION_EXIT_MS < Logic.MOTION_ENTER_MS, "exits faster than entrances");
+        check(Logic.validDeviceId(Logic.formatDeviceId(123456)), "device id format valid");
+        check(Logic.formatDeviceId(1).startsWith("ShahriarVPN-"), "device id prefix");
+        check(!Logic.formatDeviceId(1).equals(Logic.formatDeviceId(2)), "device ids differ per seed");
+        check(!Logic.validDeviceId("ShahriarVPN-0000"), "ambiguous chars rejected in device id");
+        check(!Logic.validDeviceId(null), "null device id rejected");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

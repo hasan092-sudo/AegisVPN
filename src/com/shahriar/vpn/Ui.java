@@ -13,10 +13,20 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.animation.ValueAnimator;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.provider.Settings;
 
 /**
- * Design system v1.2 — obsidian ink, one violet->cyan signature gradient,
+ * Design system v1.6 — obsidian ink, one violet->cyan signature gradient,
  * S-shield identity, dotted world map, hairlines, restraint everywhere.
+ * Tokens follow design-system layering (primitive palette -> semantic roles
+ * below -> component helpers); motion follows M3 Expressive (spatial spring
+ * for position/scale, critically-damped effects for colour/alpha) and
+ * motion-design-craft durations. Hero moment = connect ring; rest quiet.
  */
 public final class Ui {
     public static boolean dark = true;
@@ -32,20 +42,72 @@ public final class Ui {
         if (theme == 0) dark = true; // premium dark is the brand default
         if (dark) {
             BG = 0xFF06070D; BG2 = 0xFF0B0D1A; CARD = 0xCC12141F; CARD2 = 0xFF171A29;
-            STROKE = 0xFF262B3D; TEXT = 0xFFF2F3F8; MUTED = 0xFF9BA3B8; FAINT = 0xFF626B82;
+            STROKE = 0xFF2C3249; TEXT = 0xFFF2F3F8; MUTED = 0xFF9BA3B8; FAINT = 0xFF8A93AB; // 6.6:1 on BG
             ACCENT = 0xFF8B7CFF; ACCENT2 = 0xFF38E1D4; DANGER = 0xFFFF6473;
             AMBER = 0xFFE8B45A; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFA090B14;
         } else {
             BG = 0xFFF4F5F9; BG2 = 0xFFECEEF6; CARD = 0xF7FFFFFF; CARD2 = 0xFFEFF1F8;
-            STROKE = 0xFFDFE3EE; TEXT = 0xFF11131D; MUTED = 0xFF5A6378; FAINT = 0xFF929BB0;
-            ACCENT = 0xFF6D5DF6; ACCENT2 = 0xFF0FB5A8; DANGER = 0xFFE0445A;
-            AMBER = 0xFFC98A1E; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFAFFFFFF;
+            STROKE = 0xFFD3D9E8; TEXT = 0xFF11131D; MUTED = 0xFF5A6378; FAINT = 0xFF646E86; // 4.7:1
+            ACCENT = 0xFF6D5DF6; ACCENT2 = 0xFF087A70; DANGER = 0xFFC22E44; // all >=4.5:1 as text
+            AMBER = 0xFF8F620E; ON_ACCENT = 0xFFFFFFFF; NAV_BG = 0xFAFFFFFF;
         }
     }
 
     public static Typeface medium() { return Typeface.create("sans-serif-medium", Typeface.NORMAL); }
     public static Typeface regular() { return Typeface.create("sans-serif", Typeface.NORMAL); }
     public static Typeface light() { return Typeface.create("sans-serif-light", Typeface.NORMAL); }
+    public static Typeface semibold() { return Typeface.create("sans-serif", Typeface.BOLD); }
+
+    /** Respect Android "Remove animations" (ANIMATOR_DURATION_SCALE == 0). */
+    public static boolean reducedMotion(Context c) {
+        try {
+            return Settings.Global.getFloat(c.getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (Exception e) { return false; }
+    }
+    /** Spatial spring feel (position/scale), overshoot kept under ~10%. */
+    public static OvershootInterpolator spring() { return new OvershootInterpolator(1.1f); }
+    /** Effects easing (colour/alpha): critically damped, never overshoots. */
+    public static DecelerateInterpolator effects() { return new DecelerateInterpolator(1.6f); }
+
+    /** Premium press feedback: quick compress, spring release. Interruptible. */
+    public static void pressFeedback(View v) {
+        if (reducedMotion(v.getContext())) return;
+        v.animate().cancel();
+        v.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90)
+                .setInterpolator(effects())
+                .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(Logic.MOTION_MICRO_MS).setInterpolator(spring())
+                        .start())
+                .start();
+    }
+    /** Ripple foreground clipped to the view's rounded background shape. */
+    public static void addRipple(View v, int radiusDp) {
+        float d = v.getResources().getDisplayMetrics().density;
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        mask.setCornerRadius(radiusDp * d);
+        int ripple = Color.argb(dark ? 42 : 34, Color.red(ACCENT2),
+                Color.green(ACCENT2), Color.blue(ACCENT2));
+        v.setForeground(new RippleDrawable(
+                ColorStateList.valueOf(ripple), null, mask));
+    }
+    /** Staggered entrance for a page's direct children (cards/sections). */
+    public static void staggerIn(android.view.ViewGroup root) {
+        if (reducedMotion(root.getContext())) return;
+        float dy = 16 * root.getResources().getDisplayMetrics().density;
+        int n = Math.min(root.getChildCount(), 14);
+        for (int i = 0; i < n; i++) {
+            View child = root.getChildAt(i);
+            child.setAlpha(0f);
+            child.setTranslationY(dy);
+            child.animate().alpha(1f).translationY(0)
+                    .setStartDelay(Logic.staggerDelayMs(i))
+                    .setDuration(Logic.MOTION_ENTER_MS)
+                    .setInterpolator(effects())
+                    .start();
+        }
+    }
 
     public static GradientDrawable rounded(Context c, int color, int radiusDp) {
         GradientDrawable g = new GradientDrawable();
@@ -89,31 +151,61 @@ public final class Ui {
         return "VPN";
     }
 
-    /** Obsidian background: faint violet aura + dotted world map up top. */
+    /** Obsidian background: layered aurora + dotted world map + vignette.
+     *  Paints/dots cached (no per-frame allocation); static when the user
+     *  removed animations; pauses off-screen for battery. */
     public static final class BgView extends View {
         private float phase = 0f;
-        public BgView(Context c) { super(c); }
-        // continent blobs in normalised map space (x,y,rx,ry)
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float[] dots; // x,y,alpha triples, rebuilt on size change
+        private int cachedW = -1, cachedH = -1;
+        private final boolean still;
+        public BgView(Context c) {
+            super(c);
+            still = reducedMotion(c);
+            band.setStyle(Paint.Style.STROKE);
+            band.setStrokeCap(Paint.Cap.ROUND);
+        }
         private static final float[][] LAND = {
             {0.16f,0.30f,0.13f,0.16f},{0.24f,0.62f,0.07f,0.17f},
             {0.47f,0.26f,0.07f,0.11f},{0.52f,0.55f,0.09f,0.19f},
             {0.68f,0.30f,0.17f,0.17f},{0.78f,0.55f,0.06f,0.10f},
             {0.86f,0.74f,0.07f,0.09f}};
+        private void buildDots(int w, int h) {
+            cachedW = w; cachedH = h;
+            float mapW = w * 1.04f, mapH = mapW * 0.46f, ox = -w * 0.02f, oy = h * 0.11f;
+            float step = mapW / 46f;
+            java.util.ArrayList<Float> out = new java.util.ArrayList<>();
+            for (float y = 0; y < mapH; y += step)
+                for (float x = 0; x < mapW; x += step) {
+                    float nx = x / mapW, ny = y / mapH;
+                    for (float[] b : LAND) {
+                        float dx = (nx - b[0]) / b[2], dy = (ny - b[1]) / b[3];
+                        if (dx * dx + dy * dy < 1f) {
+                            out.add(ox + x); out.add(oy + y);
+                            out.add((dark ? 34f : 30f) * (1f - ny * 0.55f));
+                            out.add(step * 0.14f);
+                            break;
+                        }
+                    }
+                }
+            dots = new float[out.size()];
+            for (int i = 0; i < out.size(); i++) dots[i] = out.get(i);
+        }
         @Override protected void onDraw(Canvas cv) {
             int w = getWidth(), h = getHeight();
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            if (w != cachedW || h != cachedH) buildDots(w, h);
             p.setShader(new LinearGradient(0, 0, w * 0.4f, h, BG2, BG, Shader.TileMode.CLAMP));
+            p.setStyle(Paint.Style.FILL);
             cv.drawRect(0, 0, w, h, p);
-            phase += 0.012f;
-            float ax = (float) Math.sin(phase) * w * 0.10f;
-            float ay = (float) Math.cos(phase * 0.8f) * h * 0.03f;
-            glow(cv, w * 0.30f + ax, h * 0.16f + ay, w * 0.80f, ACCENT, dark ? 40 : 22);
-            glow(cv, w * 0.85f - ax, h * 0.34f - ay, w * 0.62f, ACCENT2, dark ? 26 : 16);
-            glow(cv, w * 0.55f + ax * 0.6f, h * 0.92f, w * 0.70f, ACCENT, dark ? 18 : 10);
-            // aurora ribbons: two soft diagonal bands
-            Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
-            band.setStyle(Paint.Style.STROKE);
-            band.setStrokeCap(Paint.Cap.ROUND);
+            p.setShader(null);
+            if (!still) phase += 0.008f; // slower drift: premium, not busy
+            float ax = (float) Math.sin(phase) * w * 0.08f;
+            float ay = (float) Math.cos(phase * 0.8f) * h * 0.025f;
+            glow(cv, w * 0.30f + ax, h * 0.16f + ay, w * 0.80f, ACCENT, dark ? 36 : 20);
+            glow(cv, w * 0.85f - ax, h * 0.34f - ay, w * 0.62f, ACCENT2, dark ? 22 : 14);
+            glow(cv, w * 0.55f + ax * 0.6f, h * 0.92f, w * 0.70f, ACCENT, dark ? 15 : 8);
             for (int i = 0; i < 2; i++) {
                 Path bp = new Path();
                 float y0 = h * (0.10f + i * 0.07f) + ay * (i == 0 ? 1 : -1);
@@ -122,38 +214,31 @@ public final class Ui {
                         w * 1.1f, y0 - h * 0.03f);
                 band.setStrokeWidth(h * 0.045f);
                 int bc = i == 0 ? ACCENT : ACCENT2;
-                band.setColor(Color.argb(dark ? 13 : 9, Color.red(bc),
+                band.setColor(Color.argb(dark ? 11 : 8, Color.red(bc),
                         Color.green(bc), Color.blue(bc)));
                 cv.drawPath(bp, band);
             }
-            // Aurora animates only while actually on screen (battery).
-            if (isShown() && getWindowVisibility() == View.VISIBLE)
-                postInvalidateDelayed(80);
-            // dotted world map, upper third, very quiet
-            float mapW = w * 1.04f, mapH = mapW * 0.46f, ox = -w * 0.02f, oy = h * 0.11f;
-            float step = mapW / 46f;
-            p.setShader(null); p.setStyle(Paint.Style.FILL);
-            for (float y = 0; y < mapH; y += step) {
-                for (float x = 0; x < mapW; x += step) {
-                    float nx = x / mapW, ny = y / mapH;
-                    for (float[] b : LAND) {
-                        float dx = (nx - b[0]) / b[2], dy = (ny - b[1]) / b[3];
-                        if (dx * dx + dy * dy < 1f) {
-                            float fade = 1f - ny * 0.55f;
-                            p.setColor(Color.argb((int) ((dark ? 34 : 28) * fade),
-                                    Color.red(MUTED), Color.green(MUTED), Color.blue(MUTED)));
-                            cv.drawCircle(ox + x, oy + y, step * 0.14f, p);
-                            break;
-                        }
-                    }
+            if (dots != null) {
+                int mr = Color.red(MUTED), mg = Color.green(MUTED), mb = Color.blue(MUTED);
+                for (int i = 0; i < dots.length; i += 4) {
+                    p.setColor(Color.argb((int) dots[i + 2], mr, mg, mb));
+                    cv.drawCircle(dots[i], dots[i + 1], dots[i + 3], p);
                 }
             }
+            // vignette: depth without loudness
+            p.setShader(new RadialGradient(w / 2f, h * 0.42f, Math.max(w, h) * 0.85f,
+                    Color.TRANSPARENT,
+                    Color.argb(dark ? 70 : 26, 0, 0, 0), Shader.TileMode.CLAMP));
+            cv.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            if (!still && isShown() && getWindowVisibility() == View.VISIBLE)
+                postInvalidateDelayed(90);
         }
         private void glow(Canvas cv, float x, float y, float r, int color, int alpha) {
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             int c = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
             p.setShader(new RadialGradient(x, y, r, c, Color.TRANSPARENT, Shader.TileMode.CLAMP));
             cv.drawCircle(x, y, r, p);
+            p.setShader(null);
         }
     }
 
@@ -205,13 +290,34 @@ public final class Ui {
 
     /** Hero connect button: gradient disc, animated state ring, power glyph. */
     public static final class HeroView extends View {
-        public static final int OFF = 0, CONNECTING = 1, ON = 2, BLOCKED = 3;
+        public static final int OFF = 0, CONNECTING = 1, ON = 2, BLOCKED = 3, PAUSED = 4;
         private int state = OFF;
         private float phase = 0f;
+        private int shownColor = FAINT;   // morphs between state colours
+        private ValueAnimator morph;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         public HeroView(Context c) { super(c); setClickable(true); }
-        public void setState(int s) { state = s; invalidate(); }
+        private int stateColor(int s) {
+            return s == ON ? ACCENT2 : s == BLOCKED ? DANGER
+                    : s == CONNECTING ? ACCENT : s == PAUSED ? AMBER : FAINT;
+        }
+        public void setState(int s) {
+            if (s == state) { invalidate(); return; }
+            state = s;
+            // Effects spring: colour cross-fades, never overshoots.
+            if (morph != null) morph.cancel();
+            final int from = shownColor, to = stateColor(s);
+            if (reducedMotion(getContext())) { shownColor = to; invalidate(); return; }
+            morph = ValueAnimator.ofFloat(0f, 1f);
+            morph.setDuration(Logic.MOTION_PAGE_MS);
+            morph.setInterpolator(effects());
+            morph.addUpdateListener(a -> {
+                shownColor = Logic.blendArgb(from, to, (Float) a.getAnimatedValue());
+                invalidate();
+            });
+            morph.start();
+        }
         public int getState() { return state; }
 
         @Override protected void onDraw(Canvas cv) {
@@ -219,8 +325,7 @@ public final class Ui {
             float cx = w / 2f, cy = h / 2f;
             float ringR = Math.min(w, h) / 2f - dp(14);
             float discR = ringR - dp(17);
-            int main = state == ON ? ACCENT2 : state == BLOCKED ? DANGER
-                    : state == CONNECTING ? ACCENT : FAINT;
+            int main = shownColor;
             phase += 0.03f;
             // soft aura only when active
             if (state != OFF) {
@@ -264,8 +369,11 @@ public final class Ui {
                 p.setColor(ACCENT2);
                 cv.drawArc(arc, phase * 240f + 180, 40, false, p);
             } else if (state == BLOCKED) {
-                p.setColor(DANGER);
+                p.setColor(main);
                 for (int i = 0; i < 4; i++) cv.drawArc(arc, i * 90f + 10, 58, false, p);
+            } else if (state == PAUSED) {
+                p.setColor(main);
+                cv.drawArc(arc, -90, 180, false, p);
             }
             // glass disc + S-shield mark (no power glyph)
             p.setStyle(Paint.Style.FILL);
@@ -280,6 +388,16 @@ public final class Ui {
             if (!dark) p.setColor(STROKE);
             cv.drawCircle(cx, cy, discR - dp(1), p);
             drawLogo(cv, cx, cy, discR * 1.18f, dark);
+            if (state == PAUSED) { // pause bars over the mark, unambiguous
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Color.argb(dark ? 235 : 245, Color.red(AMBER),
+                        Color.green(AMBER), Color.blue(AMBER)));
+                float bw = discR * 0.16f, bh = discR * 0.62f, gap = discR * 0.14f;
+                cv.drawRoundRect(new RectF(cx - gap - bw, cy - bh / 2,
+                        cx - gap, cy + bh / 2), bw / 2, bw / 2, p);
+                cv.drawRoundRect(new RectF(cx + gap, cy - bh / 2,
+                        cx + gap + bw, cy + bh / 2), bw / 2, bw / 2, p);
+            }
             if ((state == ON || state == CONNECTING) && isShown()
                     && getWindowVisibility() == View.VISIBLE)
                 postInvalidateDelayed(50);
@@ -456,7 +574,8 @@ public final class Ui {
             final float from = t, to = on ? 1f : 0f;
             android.animation.ValueAnimator a =
                     android.animation.ValueAnimator.ofFloat(from, to);
-            a.setDuration(220);
+            a.setDuration(reducedMotion(getContext()) ? 0 : Logic.MOTION_MICRO_MS);
+            a.setInterpolator(spring());
             a.addUpdateListener(an -> { t = (Float) an.getAnimatedValue(); invalidate(); });
             a.start();
             if (notify && listener != null) listener.onToggle(on);
@@ -490,8 +609,22 @@ public final class Ui {
     public static final class GraphView extends View {
         private long[] values = new long[0];
         private String[] labels = new String[0];
+        private float grow = 1f;
         public GraphView(Context c) { super(c); }
-        public void setData(long[] v, String[] l) { values = v; labels = l; invalidate(); }
+        public void setData(long[] v, String[] l) {
+            boolean changed = !java.util.Arrays.equals(values, v);
+            values = v; labels = l;
+            if (changed && !reducedMotion(getContext())) {
+                ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+                a.setDuration(Logic.MOTION_ENTER_MS);
+                a.setInterpolator(effects());
+                a.addUpdateListener(an -> {
+                    grow = Logic.easeOutCubic((Float) an.getAnimatedValue());
+                    invalidate();
+                });
+                a.start();
+            } else { grow = 1f; invalidate(); }
+        }
         @Override protected void onDraw(Canvas cv) {
             if (values.length == 0) return;
             float w = getWidth(), h = getHeight();
@@ -505,7 +638,7 @@ public final class Ui {
             tp.setColor(MUTED); tp.setTextSize(11 * d); tp.setTextAlign(Paint.Align.CENTER);
             float base = h - 22 * d;
             for (int i = 0; i < values.length; i++) {
-                float bh = Math.max(4 * d, (base - 14 * d) * values[i] / (float) max);
+                float bh = Math.max(4 * d, (base - 14 * d) * values[i] / (float) max) * grow;
                 float x = slot * i + (slot - barW) / 2f;
                 p.setShader(new LinearGradient(0, base - bh, 0, base,
                         ACCENT, ACCENT2, Shader.TileMode.CLAMP));

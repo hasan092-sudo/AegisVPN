@@ -1,0 +1,137 @@
+ok - kill on + tunnel down = block
+ok - kill on + tunnel up = normal
+ok - kill off + tunnel down = normal (user choice)
+ok - explicit disarm unblocks
+ok - disarm always unblocks
+ok - proton-like conf recognized
+ok - junk rejected
+ok - null rejected
+ok - endpoint extracted
+ok - dns extracted
+ok - wireguard parser: one peer
+ok - wireguard parser: dns parsed
+ok - excluded apps written
+ok - wireguard parser sees excluded apps
+ok - excluded apps cleared
+ok - excluded apps replaced, not duplicated
+ok - bytes B
+ok - bytes KB
+ok - bytes GB
+ok - handshake never
+ok - handshake just now
+ok - handshake text nonempty
+ok - guess singapore
+ok - guess japan
+ok - guess unknown empty
+ok - dns override
+ok - mtu set
+ok - keepalive set
+ok - parser sees adguard dns pair
+ok - lan bypass routes + ipv6 block
+ok - parser sees lan bypass routes
+ok - ipv6 forced into tunnel
+ok - defaults untouched
+ok - trusted ssid quoted
+ok - untrusted ssid
+ok - null ssid untrusted
+ok - health fresh high
+ok - health stale low
+ok - health no handshake zero
+ok - backoff capped
+ok - custom dns valid
+ok - custom dns invalid octet
+ok - custom dns hostname rejected
+ok - version newer
+ok - version equal
+ok - version older
+ok - pause remaining
+ok - pause expired
+ok - data alert due
+ok - data alert once/day
+ok - data alert off
+ok - mtu choose
+ok - mtu fallback
+ok - search match
+ok - search no match
+ok - detect US country+code
+ok - detect US-FREE#1 label
+ok - detect suggested name USA
+ok - detect provider Proton
+ok - detect proton SG
+ok - detect proton JP
+ok - detect proton CA
+ok - detect proton NL
+ok - detect proton CH
+ok - detect proton RO
+ok - detect proton PL
+ok - detect proton NO
+ok - detect proton MX
+ok - detect from filename
+ok - detect from comment
+ok - detect from city hostname
+ok - unknown IP not guessed
+ok - unknown name shows endpoint
+ok - unknown hostname not guessed
+ok - isIpAddress
+ok - endpoint host
+ok - duplicate same config
+ok - different endpoint not duplicate
+ok - different key not duplicate
+ok - code for country
+ok - country picker list
+ok - guess USA
+ok - disconnect/restore in CONNECTED
+ok - disconnect/restore in RECONNECTING
+ok - disconnect/restore in BLOCKED
+ok - disconnect/restore in PAUSED
+ok - off has connect only
+ok - blocked has reconnect
+ok - blocked two big actions
+ok - paused has resume
+ok - connected has pause
+ok - restore label clear
+ok - reconnect label
+ok - singapore nearer than usa from BD
+ok - no ping: failover prefers near server, not blind USA
+ok - fresh measured ping beats distance guess
+ok - stale ping ignored
+ok - ping fresh within 6h
+ok - ping stale after 6h
+ok - far server warning USA+near exists
+ok - no warning for singapore
+ok - no warning without near profile
+ok - mtu choice capped at 1420
+ok - auto mtu 1420 applied
+ok - keepalive applied to BOTH peers
+ok - ipv6 block appended to BOTH peers
+ok - multi-peer + preshared + ipv6 endpoint parses
+ok - lan bypass applied to BOTH peers
+ok - good config no problem
+ok - missing endpoint rejected at import
+ok - missing address rejected at import
+ok - missing allowedips rejected at import
+ok - ipv6 endpoint host parsed
+ok - ipv6 literal recognised
+ok - dns octet range checked
+ok - dns needs 4 octets
+ok - version compare v-prefix
+ok - version equal no update loop
+ok - lan bypass excludes 10/8 (not 0.0.0.0/1)
+ok - my-vpn.conf is not Malaysia
+ok - at-home.conf is not Austria
+ok - indiana host is not India
+ok - china detected
+ok - empty private key rejected
+ok - stagger capped
+ok - ease-out lands soft
+ok - ease input clamped
+ok - spring settles at target
+ok - spring overshoot under 10 percent
+ok - colour blend clamped, no overshoot
+ok - exits faster than entrances
+ok - device id format valid
+ok - device id prefix
+ok - device ids differ per seed
+ok - ambiguous chars rejected in device id
+ok - null device id rejected
+ALL 136 TESTS PASSED
