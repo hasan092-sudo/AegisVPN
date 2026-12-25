@@ -63,6 +63,20 @@ public final class AppSettings {
     public void setPressEffect(int v){prefs.edit().putInt("press_effect",Math.max(0,Math.min(3,v))).apply();}
     public int hapticStrength(){return Math.max(0,Math.min(2,prefs.getInt("haptic_strength",1)));}
     public void setHapticStrength(int v){prefs.edit().putInt("haptic_strength",Math.max(0,Math.min(2,v))).apply();}
+    public int customDuration(){return Logic.clampCustom(prefs.getInt("custom_duration",100),50,200);}
+    public void setCustomDuration(int v){prefs.edit().putInt("custom_duration",Logic.clampCustom(v,50,200)).apply();}
+    public int customOvershoot(){return Logic.clampCustom(prefs.getInt("custom_overshoot",100),0,200);}
+    public void setCustomOvershoot(int v){prefs.edit().putInt("custom_overshoot",Logic.clampCustom(v,0,200)).apply();}
+    public int customStaggerMs(){return Logic.clampCustom(prefs.getInt("custom_stagger_ms",45),0,200);}
+    public void setCustomStaggerMs(int v){prefs.edit().putInt("custom_stagger_ms",Logic.clampCustom(v,0,200)).apply();}
+    public int customDirection(){return Logic.clampCustom(prefs.getInt("custom_direction",0),0,4);}
+    public void setCustomDirection(int v){prefs.edit().putInt("custom_direction",Logic.clampCustom(v,0,4)).apply();}
+    public int customBg(){return prefs.getInt("custom_bg",0);}
+    public void setCustomBg(int c){prefs.edit().putInt("custom_bg",c).apply();}
+    public int customSurface(){return prefs.getInt("custom_surface",0);}
+    public void setCustomSurface(int c){prefs.edit().putInt("custom_surface",c).apply();}
+    public int customText(){return prefs.getInt("custom_text",0);}
+    public void setCustomText(int c){prefs.edit().putInt("custom_text",c).apply();}
     public boolean batterySaver(){return prefs.getBoolean("battery_saver",false);}
     public void setBatterySaver(boolean b){prefs.edit().putBoolean("battery_saver",b).apply();}
     public boolean dataLimitPause(){return prefs.getBoolean("data_limit_pause",false);}

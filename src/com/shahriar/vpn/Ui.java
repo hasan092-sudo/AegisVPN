@@ -47,6 +47,8 @@ public final class Ui {
     public static float fontScale = 1f;
     public static float densityFactor = 1f;
     public static int cardAlpha = 255;
+    public static int customDuration = 100, customOvershoot = 100;
+    public static int customStaggerMs = 45, customDirection = 0;
 
     public static void init(Context ctx) {
         android.content.SharedPreferences prefs = ctx.getSharedPreferences(
@@ -62,6 +64,12 @@ public final class Ui {
         TEXT = pal[5]; MUTED = pal[6]; FAINT = pal[7]; ACCENT = pal[8];
         ACCENT2 = pal[9]; DANGER = pal[10]; AMBER = pal[11]; ON_ACCENT = pal[12];
         NAV_BG = (0xF2 << 24) | (pal[13] & 0xFFFFFF);
+        int cBg = prefs.getInt("custom_bg", 0);
+        if (cBg != 0) { BG = cBg; BG2 = blend(cBg, 0xFFFFFFFF, dark ? 0.06f : 0.0f); }
+        int cSurf = prefs.getInt("custom_surface", 0);
+        if (cSurf != 0) { CARD = cSurf; CARD2 = blend(cSurf, 0xFFFFFFFF, dark ? 0.08f : 0.0f); }
+        int cText = prefs.getInt("custom_text", 0);
+        if (cText != 0) { TEXT = cText; MUTED = blend(cText, BG, 0.35f); FAINT = blend(cText, BG, 0.5f); }
         int accent = prefs.getInt("accent_custom", 0);
         if (accent != 0) {
             ACCENT = accent;
@@ -89,6 +97,10 @@ public final class Ui {
         motionStagger = prefs.getBoolean("anim_stagger", true);
         driftSpeed = Math.max(0, Math.min(2, prefs.getInt("drift_speed", 1)));
         batterySaver = prefs.getBoolean("battery_saver", false);
+        customDuration = Logic.clampCustom(prefs.getInt("custom_duration", 100), 50, 200);
+        customOvershoot = Logic.clampCustom(prefs.getInt("custom_overshoot", 100), 0, 200);
+        customStaggerMs = Logic.clampCustom(prefs.getInt("custom_stagger_ms", 45), 0, 200);
+        customDirection = Logic.clampCustom(prefs.getInt("custom_direction", 0), 0, 4);
     }
     static int blend(int a, int b, float t) {
         return Color.rgb((int) (Color.red(a) + (Color.red(b) - Color.red(a)) * t),
@@ -129,7 +141,8 @@ public final class Ui {
         return effectiveStyle(c) != Logic.ANIM_OFF;
     }
     public static long dur(Context c, long baseMs) {
-        return Logic.animDurationMs(effectiveStyle(c), animSpeed(c), baseMs);
+        return Math.max(1, Math.round(Logic.animDurationMs(effectiveStyle(c),
+                animSpeed(c), baseMs) * customDuration / 100f));
     }
     /** Interpolator that follows the chosen style's own curve. */
     public static android.view.animation.Interpolator styleInterp(Context c) {
@@ -144,7 +157,7 @@ public final class Ui {
     private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
     private static void applyTransform(View v, int style, float t, int dir,
                                        float density) {
-        float[] tr = Logic.animTransformAt(style, t, dir);
+        float[] tr = Logic.customTransformAt(style, t, dir, customOvershoot, customDirection);
         v.setAlpha(tr[0]);
         v.setTranslationX(tr[1] * density);
         v.setTranslationY(tr[2] * density);
@@ -163,6 +176,10 @@ public final class Ui {
         v.setTag(null);
     }
     public static void animateEnter(View v, long baseMs, long delayMs, int dir) {
+        try { animateEnterImpl(v, baseMs, delayMs, dir); }
+        catch (Throwable t) { try { resetTransform(v); } catch (Throwable ignored) { } }
+    }
+    private static void animateEnterImpl(View v, long baseMs, long delayMs, int dir) {
         Context c = v.getContext();
         int style = effectiveStyle(c);
         v.animate().cancel(); cancelTracked(v);
@@ -197,6 +214,11 @@ public final class Ui {
     }
     /** Exit in the chosen style (reverse transform, exit ~70% of enter). */
     public static void animateExit(View v, long baseMs, Runnable end) {
+        try { animateExitImpl(v, baseMs, end); }
+        catch (Throwable t) { try { resetTransform(v); } catch (Throwable ignored) { }
+            if (end != null) try { end.run(); } catch (Throwable ignored) { } }
+    }
+    private static void animateExitImpl(View v, long baseMs, Runnable end) {
         Context c = v.getContext();
         int style = effectiveStyle(c);
         v.animate().cancel(); cancelTracked(v);
@@ -224,6 +246,10 @@ public final class Ui {
 
     /** Press feedback in the chosen style: each style presses differently. */
     public static void pressFeedback(View v) {
+        try { pressFeedbackImpl(v); }
+        catch (Throwable t) { try { resetTransform(v); } catch (Throwable ignored) { } }
+    }
+    private static void pressFeedbackImpl(View v) {
         Context c = v.getContext();
         int press = pressEffect; // 0 follow style, 1 none, 2 scale, 3 fade
         if (press == 1) return;
@@ -297,6 +323,10 @@ public final class Ui {
      *  each child entering in the chosen style. One entrance layer only:
      *  when children stagger, the page itself does not also slide. */
     public static void staggerIn(android.view.ViewGroup root) {
+        try { staggerInImpl(root); }
+        catch (Throwable t) { try { resetTransform(root); } catch (Throwable ignored) { } }
+    }
+    private static void staggerInImpl(android.view.ViewGroup root) {
         Context c = root.getContext();
         int style = effectiveStyle(c);
         if (style == Logic.ANIM_OFF) return;
@@ -306,7 +336,7 @@ public final class Ui {
             View child = root.getChildAt(i);
             if (child.getVisibility() == View.GONE) continue;
             long delay = stagger
-                    ? Math.round(Logic.staggerDelayMs(shown)
+                    ? Math.round(customStaggerMs * shown
                             * Logic.animSpeedFactor(animSpeed(c)))
                     : 0;
             animateEnter(child, Logic.MOTION_ENTER_MS, delay, 1);

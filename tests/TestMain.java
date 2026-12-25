@@ -579,6 +579,41 @@ public final class TestMain {
         check(Integer.valueOf(Logic.PREFS_SCHEMA).equals(mig.get("prefs_schema")),"migration sets schema");
         check(Logic.CHANGELOG.contains("v1.9.5"),"changelog v1.9.5");
         check(Logic.CHANGELOG.contains("v1.9.4"),"changelog keeps v1.9.4 IP check");
+        // v1.9.6 appearance crash guard + dedicated screens
+        for (int i=-5;i<20;i++) {
+            int[] z=Logic.sanitizeAppearance(i,i,i,i,i,i,i,i,i,i*30);
+            check(z[0]>=0&&z[0]<Logic.ANIM_NAMES.length,"sanitize anim "+i);
+            check(z[1]>=0&&z[1]<Logic.UI_NAMES.length,"sanitize ui "+i);
+            check(z[2]>=0&&z[2]<=3&&z[3]>=0&&z[3]<=3&&z[4]>=0&&z[4]<=1,"sanitize shape "+i);
+            check(z[9]==-1||(z[9]>=60&&z[9]<=255),"sanitize glass "+i);
+        }
+        check(Logic.APPEARANCE_SCREENS.length==2
+            && Logic.APPEARANCE_SCREENS[0].equals("Animation")
+            && Logic.APPEARANCE_SCREENS[1].equals("Appearance"),"dedicated screens serial");
+        for (int st=0;st<Logic.ANIM_NAMES.length;st++)
+            for (float t=0;t<=1.001f;t+=0.1f) {
+                float[] tr=Logic.animTransformAt(st,t,1);
+                check(tr.length==5 && !Float.isNaN(tr[0]+tr[1]+tr[2]+tr[3]+tr[4]),
+                    "transform finite style "+st);
+            }
+        check(Logic.CHANGELOG.contains("v1.9.6"),"changelog v1.9.6");
+        check(Logic.CHANGELOG.contains("Dedicated Animation"),"changelog dedicated screen");
+        // custom animation: overshoot/direction/clamp
+        check(Math.abs(Logic.customCurve(Logic.ANIM_SPRING,0.5f,0)-1f)<0.2f,"overshoot 0 tames spring");
+        check(Logic.customCurve(Logic.ANIM_SCALE,0.7f,200)
+            > Logic.customCurve(Logic.ANIM_SCALE,0.7f,100),"overshoot 200 bigger");
+        check(Logic.customCurve(Logic.ANIM_SMOOTH,0f,200)==0f
+            && Logic.customCurve(Logic.ANIM_SMOOTH,1f,200)==1f,"custom curve endpoints");
+        float[] left=Logic.customTransformAt(Logic.ANIM_SMOOTH,0f,1,100,1);
+        float[] right=Logic.customTransformAt(Logic.ANIM_SMOOTH,0f,1,100,2);
+        float[] bottom=Logic.customTransformAt(Logic.ANIM_SMOOTH,0f,1,100,3);
+        check(left[1]<0&&right[1]>0&&bottom[2]>0,"custom directions distinct");
+        check(Logic.clampCustom(999,50,200)==200&&Logic.clampCustom(-5,50,200)==50,"clamp custom");
+        check(Logic.PREVIEW_CARDS.length==3
+            && Logic.PREVIEW_CARDS[0].contains("Connected")
+            && Logic.PREVIEW_CARDS[2].contains("Kill Switch"),"realistic preview cards");
+        for (String pc: Logic.PREVIEW_CARDS)
+            check(!pc.contains("Preview card")&&!pc.equals("One")&&!pc.equals("Two"),"no placeholder preview");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

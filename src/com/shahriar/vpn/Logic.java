@@ -1032,6 +1032,37 @@ public final class Logic {
             f[1] * d * k, f[2] * k,
             1f - (1f - f[3]) * k, f[4] * k};
     }
+    /** Custom overshoot: scale how far the curve passes its target.
+     *  100 = style as designed, 0 = no overshoot, 200 = double. */
+    public static float customCurve(int style, float t, int overshootPct) {
+        float c = animCurve(style, t);
+        float f = Math.max(0, Math.min(200, overshootPct)) / 100f;
+        if (c > 1f) return 1f + (c - 1f) * f;
+        if (c < 0f) return c * f;
+        return c;
+    }
+    /** Custom direction: 0 auto, 1 from left, 2 from right,
+     *  3 from bottom, 4 from top. */
+    public static float[] customTransformAt(int style, float t, int dir,
+            int overshootPct, int direction) {
+        float[] f = animFrom(style);
+        float k = 1f - customCurve(style, t, overshootPct);
+        float mag = Math.max(Math.abs(f[1]), Math.abs(f[2]));
+        if (mag == 0f) mag = 36f;
+        float tx = f[1] * (dir == 0 ? 1 : dir), ty = f[2];
+        switch (Math.max(0, Math.min(4, direction))) {
+            case 1: tx = -mag; ty = 0; break;
+            case 2: tx = mag; ty = 0; break;
+            case 3: tx = 0; ty = mag; break;
+            case 4: tx = 0; ty = -mag; break;
+            default: break;
+        }
+        return new float[]{Math.max(0f, Math.min(1f, 1f - (1f - f[0]) * k)),
+                tx * k, ty * k, 1f - (1f - f[3]) * k, f[4] * k};
+    }
+    public static int clampCustom(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
     public static final int UPDATE_NONE = 0, UPDATE_SHOW_BOX = 1,
             UPDATE_NOTIFY = 2, UPDATE_SKIPPED = 3;
     /** Decide what an update check does. Manual check always shows the box
@@ -1101,6 +1132,13 @@ public final class Logic {
         "CONNECTION", "PROTECTION", "AUTOMATION", "APPEARANCE & MOTION",
         "GUIDE & HELP", "ACCOUNT & DEVICE", "UPDATES", "ABOUT"};
     /** Tools sections, serial: proof first, then measure, then records. */
+    /** Dedicated sub-screens under Settings 4.4, serial. */
+    /** Realistic preview cards (never One/Two/Three placeholders). */
+    public static final String[] PREVIEW_CARDS = {
+            "Connected · Singapore · SG-FREE#1",
+            "Ping 42 ms · Download 128 MB",
+            "Kill Switch on · Protected"};
+    public static final String[] APPEARANCE_SCREENS = {"Animation", "Appearance"};
     public static final String[] TOOLS_SECTIONS = {
         "KILL SWITCH PROOF", "LEAK & SPEED", "DATA USAGE", "CONNECTION LOG"};
     // ---- v1.9.4 IP check in every state ----
@@ -1184,8 +1222,34 @@ public final class Logic {
         out.put("prefs_schema", PREFS_SCHEMA);
         return out;
     }
+    /** Sanitise every appearance index: any stored/corrupt value maps
+     *  to a valid style, so a picker can never crash or exit the app.
+     *  Returns {anim, ui, corner, font, density, speed, press, drift,
+     *  haptic, glass}. */
+    public static int[] sanitizeAppearance(int anim, int ui, int corner,
+            int font, int density, int speed, int press, int drift,
+            int haptic, int glass) {
+        return new int[]{clampAnimStyle(anim), clampUiStyle(ui),
+                Math.max(0, Math.min(3, corner)), Math.max(0, Math.min(3, font)),
+                Math.max(0, Math.min(1, density)), Math.max(0, Math.min(2, speed)),
+                Math.max(0, Math.min(3, press)), Math.max(0, Math.min(2, drift)),
+                Math.max(0, Math.min(2, haptic)),
+                glass < 0 ? -1 : Math.max(60, Math.min(255, glass))};
+    }
     public static final String CHANGELOG =
-            "v1.9.5 — Seamless updates: download resumes where it stopped "
+            "v1.9.6 — Dedicated Animation screen (all 12 styles, live "
+            + "preview, speed, stagger, drift, press, haptics, reset, "
+            + "custom duration/overshoot/stagger-delay/direction) and "
+            + "Appearance screen (theme, UI style, accent, custom "
+            + "background/surface/text colours, corner, glass, font, "
+            + "density), save your own preset, under Settings. "
+            + "Fixed changing animation/colour kicking you out "
+            + "of the app: appearance now applies in place on the same "
+            + "screen (same tab, same scroll), no restart, no splash, "
+            + "no lock prompt. Every animation/UI style, accent, corner, "
+            + "glass, font and density change is crash-guarded with a "
+            + "safe Smooth + Aegis fallback instead of exiting.\n\n"
+            + "v1.9.5 — Seamless updates: download resumes where it stopped "
             + "if interrupted, one-tap install, then the app reopens by "
             + "itself on the same tab with a What's New box. Name/logo "
             + "changes apply to launcher, widget, tile and notifications "

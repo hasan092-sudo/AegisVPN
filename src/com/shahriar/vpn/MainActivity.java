@@ -73,7 +73,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.5";
+    public static final String VERSION = "1.9.6";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -91,6 +91,10 @@ public final class MainActivity extends Activity {
     private FrameLayout rootFrame;
     private LinearLayout mainCol;
     private View guideOverlay;
+    private View subOverlay;
+    private String subKind = "";
+    private int subScroll = 0;
+    private ScrollView subScrollView;
     private LinearLayout guideStepsBox;
     private TextView guideProgressText;
     private ProgressBar guideProgressBar;
@@ -133,6 +137,8 @@ public final class MainActivity extends Activity {
                 Thread t = new Thread(r, "vpn-stats"); t.setDaemon(true); return t;
             });
     private boolean lockPending = false;
+    private int pendingTab = -1, pendingScroll = 0;
+    private boolean suppressSplash = false;
     private Uri qrCamUri;
     private boolean pendingConnect = false;
 
@@ -231,6 +237,7 @@ public final class MainActivity extends Activity {
         if (ctl != null) ctl.setListener(null); super.onDestroy(); }
 
     @Override public void onBackPressed() {
+        if (subOverlay != null) { hideSubScreen(); return; }
         if (guideOverlay != null) { hideGuide(); return; }
         super.onBackPressed();
     }
@@ -290,9 +297,10 @@ public final class MainActivity extends Activity {
         navLp.setMargins(dp(16), dp(4), dp(16), dp(14));
         col.addView(navBar, navLp);
         setContentView(root);
-        int restoreTab = prefs.getInt("restore_tab", -1);
+        int restoreTab = pendingTab >= 0 ? pendingTab : prefs.getInt("restore_tab", -1);
         boolean restored = restoreTab >= 0;
         if (restored) prefs.edit().remove("restore_tab").apply();
+        pendingTab = -1;
         selectTab(restored ? Math.max(0, Math.min(3, restoreTab)) : 0);
         // brief identity splash, fades out
         LinearLayout splash = new LinearLayout(this);
@@ -306,7 +314,7 @@ public final class MainActivity extends Activity {
         snp.setMargins(0, dp(16), 0, 0);
         splash.addView(splashName, snp);
         root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
-        if (restored || !Ui.animOn(this)) {
+        if (restored || suppressSplash || !Ui.animOn(this)) {
             root.removeView(splash);
         } else {
             Ui.animateEnter(splash.getChildAt(0), 420, 0, 1);
@@ -317,11 +325,66 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** Recreate for appearance changes without losing the user's tab
-     *  (and without replaying the splash). */
-    private void recreateKeepingTab() {
-        prefs.edit().putInt("restore_tab", tab).apply();
-        recreate();
+    /** Apply appearance IN PLACE — never recreate()/restart the activity.
+     *  v1.9.5 bug (Shahriar's phone): changing animation/colour kicked
+     *  him out of the app; every colour/style apply called recreate(),
+     *  which restarts the activity (lock re-trigger / process churn on
+     *  OriginOS reads as being thrown outside). Now: reload tokens,
+     *  rebuild the shell in the same activity, same tab + scroll, no
+     *  splash, no lock prompt. Any failure falls back to the pinned
+     *  Smooth + Aegis default instead of exiting. */
+    private void recreateKeepingTab() { applyAppearanceInPlace(); }
+    private void applyAppearanceInPlace() {
+        int keepTab = tab, keepScroll = 0;
+        final String reopen = subKind;
+        final int reopenScroll = subScrollView != null ? subScrollView.getScrollY() : 0;
+        try {
+            if (content != null && content.getChildCount() > 0
+                    && content.getChildAt(0) instanceof ScrollView)
+                keepScroll = ((ScrollView) content.getChildAt(0)).getScrollY();
+            Ui.init(this);
+            rebuildShellInPlace(keepTab, keepScroll);
+            if (!reopen.isEmpty()) { subScroll = reopenScroll; showSubScreen(reopen); }
+        } catch (Throwable t) {
+            AppLog.log(this, "appearance apply failed, fallback default: "
+                    + t.getClass().getSimpleName());
+            try {
+                settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
+                settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
+                settings.setAccentCustom(0);
+                settings.setCornerRadius(1);
+                settings.setGlassOpacity(-1);
+                settings.setFontScale(1);
+                settings.setDensity(0);
+                Ui.init(this);
+                rebuildShellInPlace(keepTab, keepScroll);
+                if (!reopen.isEmpty()) { subScroll = reopenScroll; showSubScreen(reopen); }
+                toast("Appearance reset to Smooth + Aegis (that style failed)");
+            } catch (Throwable t2) {
+                AppLog.log(this, "appearance fallback failed: "
+                        + t2.getClass().getSimpleName());
+                toast("Appearance could not apply — app kept open");
+            }
+        }
+    }
+    private void rebuildShellInPlace(int keepTab, int keepScroll) {
+        guideOverlay = null; subOverlay = null; subKind = ""; subScrollView = null;
+        guideStepsBox = null;
+        guideProgressText = null; guideProgressBar = null;
+        navItems.clear();
+        pendingTab = keepTab; pendingScroll = keepScroll;
+        suppressSplash = true;
+        try { buildShell(); } finally { suppressSplash = false; }
+        refresh();
+    }
+    /** Guard any appearance picker action: never crash/exit on a style. */
+    private void safeAppearance(Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) {
+            AppLog.log(this, "appearance picker failed: "
+                    + t.getClass().getSimpleName());
+            applyAppearanceInPlace();
+        }
     }
 
     private void selectTab(int idx) {
@@ -346,6 +409,10 @@ public final class MainActivity extends Activity {
         View page = idx == 0 ? buildHome() : idx == 1 ? buildProfiles()
                 : idx == 2 ? buildTools() : buildSettings();
         content.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        if (pendingScroll > 0 && page instanceof ScrollView) {
+            final int sy = pendingScroll; pendingScroll = 0;
+            page.post(() -> ((ScrollView) page).scrollTo(0, sy));
+        }
         if (Ui.animOn(this)) {
             int dir = idx >= prev ? 1 : -1;
             if (page instanceof ScrollView
@@ -1179,75 +1246,15 @@ public final class MainActivity extends Activity {
                     toast("Status notification " + (on ? "ON" : "OFF"));
                 });
 
-        // 4.4 APPEARANCE & MOTION
+        // 4.4 APPEARANCE & MOTION — dedicated screens (diagram v1.9.6):
+        // Animation work lives in ONE Animation screen, colour/UI in ONE
+        // Appearance screen; Settings only holds the two entry rows.
         sectionTitle(root, Logic.SETTINGS_GROUPS[3]);
         LinearLayout look = card(root);
-        String[] themes = {"System (premium dark default)", "Dark", "Light"};
-        int themeIdx = Math.max(0, Math.min(2, prefs.getInt("theme", 0)));
-        pillButton(look, "Theme: " + themes[themeIdx], true, v ->
-                dialog().setTitle("Theme")
-                        .setSingleChoiceItems(themes, prefs.getInt("theme", 0), (d, which) -> {
-                            prefs.edit().putInt("theme", which).apply();
-                            d.dismiss();
-                            recreateKeepingTab();
-                        }).show());
-        pillButton(look, "UI design style: " + Logic.UI_NAMES[settings.uiStyle()],
-                false, v -> showUiStyles());
-        pillButton(look, "Accent colour: " + accentLabel(), false,
-                v -> showAccentPicker());
-        pillButton(look, "Corner radius: "
-                + new String[]{"Sharp", "Default", "Round", "Pill"}[settings.cornerRadius()],
-                false, v -> choiceDialog("Corner radius",
-                        new String[]{"Sharp", "Default", "Round", "Pill"},
-                        settings.cornerRadius(),
-                        which -> { settings.setCornerRadius(which); recreateKeepingTab(); }));
-        pillButton(look, "Glass opacity: " + (settings.glassOpacity() < 0
-                ? "Style default" : Math.round(settings.glassOpacity() * 100f / 255f) + "%"),
-                false, v -> showGlassOpacity());
-        pillButton(look, "Font size: "
-                + new String[]{"Small", "Normal", "Large", "Extra large"}[settings.fontScale()],
-                false, v -> choiceDialog("Font size",
-                        new String[]{"Small", "Normal", "Large", "Extra large"},
-                        settings.fontScale(),
-                        which -> { settings.setFontScale(which); recreateKeepingTab(); }));
-        pillButton(look, "Density: "
-                + new String[]{"Comfortable", "Compact"}[settings.density()],
-                false, v -> choiceDialog("Density",
-                        new String[]{"Comfortable", "Compact"}, settings.density(),
-                        which -> { settings.setDensity(which); recreateKeepingTab(); }));
-        divider(look);
-        pillButton(look, "Animation style: "
-                + Logic.ANIM_NAMES[settings.animStyle()], false,
-                v -> showAnimationStyles());
-        pillButton(look, "Animation speed: "
-                + new String[]{"Slow", "Normal", "Fast"}[settings.animSpeed()],
-                false, v -> choiceDialog("Animation speed",
-                        new String[]{"Slow", "Normal", "Fast"}, settings.animSpeed(),
-                        which -> { settings.setAnimSpeed(which); Ui.reloadMotion(this); selectTab(3); }));
-        pillButton(look, "Background drift: "
-                + new String[]{"Slow", "Normal", "Fast"}[settings.driftSpeed()],
-                false, v -> choiceDialog("Background drift speed",
-                        new String[]{"Slow", "Normal", "Fast"}, settings.driftSpeed(),
-                        which -> { settings.setDriftSpeed(which); recreateKeepingTab(); }));
-        pillButton(look, "Press effect: "
-                + new String[]{"Follow animation style", "None", "Scale", "Fade"}[settings.pressEffect()],
-                false, v -> choiceDialog("Press effect",
-                        new String[]{"Follow animation style", "None", "Scale", "Fade"},
-                        settings.pressEffect(),
-                        which -> { settings.setPressEffect(which); Ui.reloadMotion(this); selectTab(3); }));
-        switchRow(look, Ui.IconView.BOLT, "Stagger cards",
-                "Cards enter one after another (where the style uses it)",
-                settings.animStagger(), on -> { settings.setAnimStagger(on); Ui.reloadMotion(this); });
-        divider(look);
-        switchRow(look, Ui.IconView.BOLT, "Haptic feedback", "Small vibration on taps",
-                settings.haptics(), on -> settings.setHaptics(on));
-        pillButton(look, "Haptic strength: "
-                + new String[]{"Light", "Normal", "Strong"}[settings.hapticStrength()],
-                false, v -> choiceDialog("Haptic strength",
-                        new String[]{"Light", "Normal", "Strong"},
-                        settings.hapticStrength(),
-                        which -> { settings.setHapticStrength(which); haptic(v); selectTab(3); }));
-        divider(look);
+        pillButton(look, "Animation — " + Logic.ANIM_NAMES[settings.animStyle()]
+                + "  ›", true, v -> showSubScreen("animation"));
+        pillButton(look, "Appearance — " + Logic.UI_NAMES[settings.uiStyle()]
+                + "  ›", false, v -> showSubScreen("appearance"));
         pillButton(look, "Reset appearance — Smooth + Aegis default", false, v -> {
             settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
             settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
@@ -1256,12 +1263,15 @@ public final class MainActivity extends Activity {
             settings.setGlassOpacity(-1);
             settings.setFontScale(1);
             settings.setDensity(0);
+            settings.setCustomBg(0); settings.setCustomSurface(0); settings.setCustomText(0);
+            settings.setCustomDuration(100); settings.setCustomOvershoot(100);
+            settings.setCustomStaggerMs(45); settings.setCustomDirection(0);
             settings.setAnimSpeed(1);
             settings.setPressEffect(0);
             settings.setAnimStagger(true);
             Ui.reloadMotion(this);
             toast("Appearance reset — Smooth + Aegis");
-            recreateKeepingTab();
+            applyAppearanceInPlace();
         });
 
         // 4.5 GUIDE & HELP — the one place for videos, checklist, help
@@ -2517,6 +2527,412 @@ public final class MainActivity extends Activity {
         renderGuideSteps();
     }
 
+    // ---- Dedicated Animation / Appearance screens (v1.9.6 diagram) ----
+    // All animation work in ONE screen, all colour/UI in ONE screen,
+    // serial order, live preview, back returns to Settings group.
+    // Changes apply in place; the screen reopens itself after an
+    // appearance rebuild so the user is never thrown out.
+    private void showSubScreen(String kind) {
+        if (rootFrame == null) return;
+        if (subOverlay != null) hideSubScreen();
+        subKind = kind;
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Ui.BG);
+        overlay.setClickable(true); overlay.setFocusable(true);
+        overlay.setElevation(dp(24));
+        overlay.setContentDescription("animation".equals(kind) ? "Animation" : "Appearance");
+        overlay.addView(new Ui.BgView(this), new FrameLayout.LayoutParams(-1, -1));
+        // Sticky layout: header + live preview ALWAYS visible at top,
+        // only the options below scroll (v1.9.6 preview fix).
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        overlay.addView(col, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout headWrap = new LinearLayout(this);
+        headWrap.setOrientation(LinearLayout.VERTICAL);
+        int wdp0 = getResources().getConfiguration().screenWidthDp;
+        int side0 = wdp0 > 840 ? dp((wdp0 - 760) / 2) : wdp0 > 600 ? dp(64) : dp(22);
+        headWrap.setPadding(side0, dp(30), side0, dp(6));
+        col.addView(headWrap);
+        LinearLayout previewBox = new LinearLayout(this);
+        previewBox.setOrientation(LinearLayout.VERTICAL);
+        previewBox.setPadding(side0, dp(4), side0, dp(8));
+        col.addView(previewBox);
+        LinearLayout[] holder = new LinearLayout[1];
+        ScrollView scroll = pageScroll(holder);
+        subScrollView = scroll;
+        LinearLayout root = holder[0];
+        root.setPadding(side0, dp(6), side0, dp(48));
+        col.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        LinearLayout head = rowOf(headWrap);
+        TextView back = tv("‹  Back", 15, Ui.TEXT, true);
+        back.setPadding(dp(14), dp(11), dp(16), dp(11));
+        back.setBackground(Ui.rounded(this, Ui.CARD2, 14));
+        back.setClickable(true); back.setContentDescription("Back to Settings");
+        Ui.addRipple(back, 14);
+        back.setOnClickListener(v -> { haptic(v); hideSubScreen(); });
+        head.addView(back);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(dp(14), 0, 0, 0);
+        titles.addView(tv("animation".equals(kind) ? "Animation" : "Appearance",
+                24, Ui.TEXT, true));
+        titles.addView(tv("animation".equals(kind)
+                ? "Every motion setting, one place — tap a style, preview plays"
+                : "Colour and UI style, one place — applies instantly, stays here",
+                13, Ui.MUTED, false));
+        head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+        if ("animation".equals(kind)) buildAnimationScreen(root, previewBox);
+        else buildAppearanceScreen(root, previewBox);
+        subOverlay = overlay;
+        if (mainCol != null) mainCol.setVisibility(View.INVISIBLE);
+        rootFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        if (subScroll > 0) { final int sy = subScroll; subScroll = 0;
+            scroll.post(() -> scroll.scrollTo(0, sy)); }
+        if (Ui.animOn(this)) Ui.animateEnter(overlay, Logic.MOTION_PAGE_MS, 0, 1);
+    }
+    private void hideSubScreen() {
+        if (subOverlay == null) return;
+        View overlay = subOverlay;
+        subOverlay = null; subKind = "";
+        if (rootFrame != null) rootFrame.removeView(overlay);
+        if (mainCol != null) mainCol.setVisibility(View.VISIBLE);
+        refresh();
+    }
+    private interface IntCb { void onValue(int v); }
+    private void sliderRow(LinearLayout parent, String label, int min, int max,
+                           int value, String unit, IntCb cb, Runnable onDone) {
+        TextView lab = tv(label + ": " + value + unit, 14, Ui.TEXT, true);
+        parent.addView(lab);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max - min);
+        bar.setProgress(Math.max(0, Math.min(max - min, value - min)));
+        bar.setContentDescription(label);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                if (!user) return;
+                int v = min + p;
+                lab.setText(label + ": " + v + unit);
+                safeAppearance(() -> cb.onValue(v));
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { }
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (onDone != null) safeAppearance(onDone);
+            }
+        });
+        parent.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+    }
+    private static final String[] PRESET_KEYS = {
+            "theme", "anim_style", "anim_speed", "anim_stagger", "ui_style",
+            "accent_custom", "corner_radius", "glass_opacity", "font_scale",
+            "density", "drift_speed", "press_effect", "haptic_strength",
+            "haptics", "custom_duration", "custom_overshoot",
+            "custom_stagger_ms", "custom_direction", "custom_bg",
+            "custom_surface", "custom_text"};
+    private void savePreset() {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            java.util.Map<String, ?> all = prefs.getAll();
+            for (String k : PRESET_KEYS) if (all.containsKey(k)) o.put(k, all.get(k));
+            prefs.edit().putString("my_preset", o.toString()).apply();
+            toast("My preset saved — animation + appearance together");
+        } catch (Exception e) { toast("Preset save failed"); }
+    }
+    private void applyPreset() {
+        String json = prefs.getString("my_preset", "");
+        if (json.isEmpty()) { toast("No preset saved yet — customise, then Save my preset"); return; }
+        safeAppearance(() -> {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                SharedPreferences.Editor e = prefs.edit();
+                for (String k : PRESET_KEYS) if (o.has(k)) {
+                    Object v = o.get(k);
+                    if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
+                    else e.putInt(k, o.optInt(k, 0));
+                }
+                e.apply();
+                Ui.reloadMotion(this);
+                toast("My preset applied");
+                applyAppearanceInPlace();
+            } catch (Exception ex) { toast("Preset could not apply"); }
+        });
+    }
+    private void presetRows(LinearLayout parent) {
+        pillButton(parent, "Save my preset (animation + appearance)", true,
+                v -> savePreset());
+        pillButton(parent, "Apply my preset", false, v -> applyPreset());
+    }
+    private void colourPicker(String title, String key, int current) {
+        final int original = current;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(8));
+        TextView sample = tv(title + " — preview", 15, Ui.TEXT, true);
+        sample.setGravity(Gravity.CENTER);
+        sample.setPadding(dp(12), dp(16), dp(12), dp(16));
+        box.addView(sample, new LinearLayout.LayoutParams(-1, -2));
+        float[] hsv = {160f, 0.6f, 0.5f};
+        if (current != 0) android.graphics.Color.colorToHSV(current, hsv);
+        Runnable paint = () -> {
+            int c = prefs.getInt(key, 0);
+            sample.setBackground(Ui.rounded(this, c != 0 ? c : Ui.CARD2, 14));
+            sample.setTextColor(Logic.onAccentFor(c != 0 ? c : Ui.CARD2));
+        };
+        String[] labels = {"Hue", "Saturation", "Brightness"};
+        int[] maxes = {360, 100, 100};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            box.addView(tv(labels[i], 13, Ui.FAINT, true));
+            SeekBar bar = new SeekBar(this);
+            bar.setMax(maxes[i]);
+            bar.setProgress(idx == 0 ? (int) hsv[0]
+                    : idx == 1 ? (int) (hsv[1] * 100) : (int) (hsv[2] * 100));
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                    if (!user) return;
+                    hsv[idx] = idx == 0 ? p : p / 100f;
+                    prefs.edit().putInt(key,
+                            Logic.hsvToArgb(hsv[0], hsv[1], hsv[2])).apply();
+                    paint.run();
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) { }
+                @Override public void onStopTrackingTouch(SeekBar sb) { }
+            });
+            box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        }
+        AlertDialog d = dialog().setTitle(title).setView(box)
+                .setPositiveButton("Apply everywhere", (dd, w) -> applyAppearanceInPlace())
+                .setNeutralButton("Style default", (dd, w) -> {
+                    prefs.edit().putInt(key, 0).apply(); applyAppearanceInPlace();
+                })
+                .setNegativeButton("Cancel", (dd, w) ->
+                        prefs.edit().putInt(key, original).apply()).create();
+        d.setOnCancelListener(dd -> prefs.edit().putInt(key, original).apply());
+        d.show();
+        paint.run();
+    }
+
+    private void buildAnimationScreen(LinearLayout root, LinearLayout previewBox) {
+        LinearLayout preview = card(previewBox);
+        preview.setGravity(Gravity.CENTER_HORIZONTAL);
+        Ui.LogoView pvLogo = new Ui.LogoView(this);
+        preview.addView(pvLogo, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        LinearLayout[] pvCards = new LinearLayout[3];
+        for (int i = 0; i < 3; i++) {
+            pvCards[i] = new LinearLayout(this);
+            pvCards[i].setOrientation(LinearLayout.HORIZONTAL);
+            pvCards[i].setGravity(Gravity.CENTER_VERTICAL);
+            pvCards[i].setBackground(Ui.glassCard(this));
+            pvCards[i].setPadding(dp(12), dp(10), dp(12), dp(10));
+            String[] pvText = Logic.PREVIEW_CARDS;
+            int[] pvIcons = {Ui.IconView.GLOBE, Ui.IconView.GAUGE, Ui.IconView.SHIELD};
+            pvCards[i].addView(new Ui.IconView(this, pvIcons[i], Ui.ACCENT),
+                    new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView t = tv(pvText[i], 14, Ui.TEXT, true);
+            t.setPadding(dp(10), 0, 0, 0);
+            pvCards[i].addView(t);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, dp(8), 0, 0);
+            preview.addView(pvCards[i], lp);
+        }
+        TextView pvLabel = tv("", 13, Ui.MUTED, false);
+        pvLabel.setGravity(Gravity.CENTER);
+        preview.addView(pvLabel);
+        Runnable replay = () -> safeAppearance(() -> {
+            int st = settings.animStyle();
+            pvLabel.setText(Logic.ANIM_NAMES[st] + " — " + Logic.ANIM_DESCS[st]
+                    + (Ui.reducedMotion(this)
+                        ? "\nPhone Remove-animations is ON, so motion stays off." : ""));
+            if (!Ui.animOn(this)) return;
+            Ui.animateEnter(pvLogo, Logic.MOTION_ENTER_MS, 0, 1);
+            for (int i = 0; i < 3; i++)
+                Ui.animateEnter(pvCards[i], Logic.MOTION_ENTER_MS,
+                        Logic.animStaggers(st) && settings.animStagger()
+                                ? Logic.staggerDelayMs(i + 1) : 0, 1);
+        });
+        pillButton(preview, "Replay preview", false, v -> replay.run());
+
+        sectionTitle(root, "ANIMATION STYLE — 12 STYLES");
+        LinearLayout styles = card(root);
+        TextView[] rows = new TextView[Logic.ANIM_NAMES.length];
+        for (int i = 0; i < Logic.ANIM_NAMES.length; i++) {
+            final int idx = i;
+            TextView row = tv("", 15, Ui.TEXT, true);
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.setClickable(true); row.setMinimumHeight(dp(52));
+            Ui.addRipple(row, 14);
+            row.setOnClickListener(v -> safeAppearance(() -> {
+                haptic(v);
+                settings.setAnimStyle(idx);
+                Ui.reloadMotion(this); // in place, never exits
+                for (int j = 0; j < rows.length; j++) {
+                    boolean sel = j == idx;
+                    rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
+                            + "\n     " + Logic.ANIM_DESCS[j]);
+                    rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
+                    rows[j].setBackground(sel ? Ui.outlined(this, Ui.CARD2, 14) : null);
+                }
+                replay.run();
+            }));
+            rows[i] = row;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, dp(6), 0, 0);
+            styles.addView(row, lp);
+        }
+        int cur = settings.animStyle();
+        for (int j = 0; j < rows.length; j++) {
+            boolean sel = j == cur;
+            rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
+                    + "\n     " + Logic.ANIM_DESCS[j]);
+            rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
+            rows[j].setBackground(sel ? Ui.outlined(this, Ui.CARD2, 14) : null);
+        }
+
+        sectionTitle(root, "SPEED & FEEL");
+        LinearLayout feel = card(root);
+        pillButton(feel, "Animation speed: "
+                + new String[]{"Slow", "Normal", "Fast"}[settings.animSpeed()],
+                false, v -> choiceDialog("Animation speed",
+                        new String[]{"Slow", "Normal", "Fast"}, settings.animSpeed(),
+                        which -> { settings.setAnimSpeed(which); Ui.reloadMotion(this);
+                            applyAppearanceInPlace(); }));
+        switchRow(feel, Ui.IconView.BOLT, "Stagger cards",
+                "Cards enter one after another (where the style uses it)",
+                settings.animStagger(), on -> { settings.setAnimStagger(on);
+                    Ui.reloadMotion(this); replay.run(); });
+        pillButton(feel, "Background drift: "
+                + new String[]{"Slow", "Normal", "Fast"}[settings.driftSpeed()],
+                false, v -> choiceDialog("Background drift speed",
+                        new String[]{"Slow", "Normal", "Fast"}, settings.driftSpeed(),
+                        which -> { settings.setDriftSpeed(which);
+                            Ui.reloadMotion(this); applyAppearanceInPlace(); }));
+        pillButton(feel, "Press effect: "
+                + new String[]{"Follow animation style", "None", "Scale", "Fade"}[settings.pressEffect()],
+                false, v -> choiceDialog("Press effect",
+                        new String[]{"Follow animation style", "None", "Scale", "Fade"},
+                        settings.pressEffect(),
+                        which -> { settings.setPressEffect(which);
+                            Ui.reloadMotion(this); applyAppearanceInPlace(); }));
+        divider(feel);
+        switchRow(feel, Ui.IconView.BOLT, "Haptic feedback", "Small vibration on taps",
+                settings.haptics(), on -> settings.setHaptics(on));
+        pillButton(feel, "Haptic strength: "
+                + new String[]{"Light", "Normal", "Strong"}[settings.hapticStrength()],
+                false, v -> choiceDialog("Haptic strength",
+                        new String[]{"Light", "Normal", "Strong"},
+                        settings.hapticStrength(),
+                        which -> { settings.setHapticStrength(which); haptic(v);
+                            applyAppearanceInPlace(); }));
+        divider(feel);
+        pillButton(feel, "Reset animation — Smooth default", false, v -> safeAppearance(() -> {
+            settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
+            settings.setAnimSpeed(1); settings.setPressEffect(0);
+            settings.setAnimStagger(true); settings.setDriftSpeed(1);
+            Ui.reloadMotion(this);
+            toast("Animation reset — Smooth");
+            applyAppearanceInPlace();
+        }));
+        sectionTitle(root, "CUSTOM ANIMATION — YOUR WAY");
+        LinearLayout custom = card(root);
+        sliderRow(custom, "Duration", 50, 200, settings.customDuration(), "%",
+                v -> { settings.setCustomDuration(v); Ui.reloadMotion(this); },
+                replay);
+        sliderRow(custom, "Overshoot / bounce amount", 0, 200,
+                settings.customOvershoot(), "%",
+                v -> { settings.setCustomOvershoot(v); Ui.reloadMotion(this); },
+                replay);
+        sliderRow(custom, "Stagger delay", 0, 200, settings.customStaggerMs(), " ms",
+                v -> { settings.setCustomStaggerMs(v); Ui.reloadMotion(this); },
+                replay);
+        pillButton(custom, "Direction: " + new String[]{"Auto (style)",
+                "From left", "From right", "From bottom", "From top"}[settings.customDirection()],
+                false, v -> choiceDialog("Animation direction",
+                        new String[]{"Auto (style)", "From left", "From right",
+                                "From bottom", "From top"},
+                        settings.customDirection(),
+                        which -> { settings.setCustomDirection(which);
+                            Ui.reloadMotion(this); applyAppearanceInPlace(); }));
+        divider(custom);
+        presetRows(custom);
+        previewBox.post(replay); // auto-play once visible on open
+    }
+    private void buildAppearanceScreen(LinearLayout root, LinearLayout previewBox) {
+        LinearLayout preview = card(previewBox);
+        preview.addView(tv("Aegis VPN", 18, Ui.TEXT, true));
+        preview.addView(tv("Connected · Singapore · 42 ms", 13, Ui.MUTED, false));
+        TextView pvBtn = tv("Pause VPN", 15, Ui.ON_ACCENT, true);
+        pvBtn.setGravity(Gravity.CENTER);
+        pvBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        pvBtn.setBackground(Ui.gradientPill(this, Ui.ACCENT2, Ui.ACCENT, 14));
+        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(-1, -2);
+        pvLp.setMargins(0, dp(10), 0, 0);
+        preview.addView(pvBtn, pvLp);
+        if (Ui.animOn(this)) Ui.animateEnter(preview, Logic.MOTION_ENTER_MS, 0, 1);
+        sectionTitle(root, "COLOUR & UI STYLE");
+        LinearLayout look = card(root);
+        String[] themes = {"System (premium dark default)", "Dark", "Light"};
+        int themeIdx = Math.max(0, Math.min(2, prefs.getInt("theme", 0)));
+        pillButton(look, "Theme: " + themes[themeIdx], true, v ->
+                dialog().setTitle("Theme")
+                        .setSingleChoiceItems(themes, prefs.getInt("theme", 0), (d, which) -> {
+                            prefs.edit().putInt("theme", which).apply();
+                            d.dismiss();
+                            applyAppearanceInPlace();
+                        }).show());
+        pillButton(look, "UI design style: " + Logic.UI_NAMES[settings.uiStyle()],
+                false, v -> showUiStyles());
+        pillButton(look, "Accent colour: " + accentLabel(), false,
+                v -> showAccentPicker());
+        sectionTitle(root, "SHAPE & TEXT");
+        LinearLayout shape = card(root);
+        pillButton(shape, "Corner radius: "
+                + new String[]{"Sharp", "Default", "Round", "Pill"}[settings.cornerRadius()],
+                false, v -> choiceDialog("Corner radius",
+                        new String[]{"Sharp", "Default", "Round", "Pill"},
+                        settings.cornerRadius(),
+                        which -> { settings.setCornerRadius(which); applyAppearanceInPlace(); }));
+        pillButton(shape, "Glass opacity: " + (settings.glassOpacity() < 0
+                ? "Style default" : Math.round(settings.glassOpacity() * 100f / 255f) + "%"),
+                false, v -> showGlassOpacity());
+        pillButton(shape, "Font size: "
+                + new String[]{"Small", "Normal", "Large", "Extra large"}[settings.fontScale()],
+                false, v -> choiceDialog("Font size",
+                        new String[]{"Small", "Normal", "Large", "Extra large"},
+                        settings.fontScale(),
+                        which -> { settings.setFontScale(which); applyAppearanceInPlace(); }));
+        pillButton(shape, "Density: "
+                + new String[]{"Comfortable", "Compact"}[settings.density()],
+                false, v -> choiceDialog("Density",
+                        new String[]{"Comfortable", "Compact"}, settings.density(),
+                        which -> { settings.setDensity(which); applyAppearanceInPlace(); }));
+        sectionTitle(root, "CUSTOM COLOURS — YOUR WAY");
+        LinearLayout colours = card(root);
+        pillButton(colours, "Background colour"
+                + (settings.customBg() != 0 ? " (custom)" : " (style default)"),
+                false, v -> colourPicker("Background colour", "custom_bg", settings.customBg()));
+        pillButton(colours, "Surface / card colour"
+                + (settings.customSurface() != 0 ? " (custom)" : " (style default)"),
+                false, v -> colourPicker("Surface colour", "custom_surface", settings.customSurface()));
+        pillButton(colours, "Text colour"
+                + (settings.customText() != 0 ? " (custom)" : " (style default)"),
+                false, v -> colourPicker("Text colour", "custom_text", settings.customText()));
+        pillButton(colours, "Accent colour: " + accentLabel(), false,
+                v -> showAccentPicker());
+        divider(colours);
+        presetRows(colours);
+        divider(shape);
+        pillButton(shape, "Reset appearance — Aegis default", false, v -> safeAppearance(() -> {
+            settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
+            settings.setAccentCustom(0);
+            settings.setCornerRadius(1);
+            settings.setGlassOpacity(-1);
+            settings.setFontScale(1);
+            settings.setDensity(0);
+            settings.setCustomBg(0); settings.setCustomSurface(0); settings.setCustomText(0);
+            toast("Appearance reset — Aegis");
+            applyAppearanceInPlace();
+        }));
+    }
+
     private void showGuide() {
         if (guideOverlay != null || rootFrame == null) return;
         FrameLayout overlay = new FrameLayout(this);
@@ -3149,6 +3565,15 @@ public final class MainActivity extends Activity {
             + ",\"battery_saver\":" + settings.batterySaver()
             + ",\"data_limit_pause\":" + settings.dataLimitPause()
             + ",\"update_notifications\":" + UpdateChecker.notificationsOn(this)
+            + ",\"custom_duration\":" + settings.customDuration()
+            + ",\"custom_overshoot\":" + settings.customOvershoot()
+            + ",\"custom_stagger_ms\":" + settings.customStaggerMs()
+            + ",\"custom_direction\":" + settings.customDirection()
+            + ",\"custom_bg\":" + settings.customBg()
+            + ",\"custom_surface\":" + settings.customSurface()
+            + ",\"custom_text\":" + settings.customText()
+            + ",\"my_preset\":\"" + prefs.getString("my_preset", "")
+                    .replace("\\", "").replace("\"", "\\\"") + "\""
             + ",\"killswitch\":" + ctl.isKillSwitchOn() + "}";
     }
     private void exportBackup() {
@@ -3204,6 +3629,15 @@ public final class MainActivity extends Activity {
             settings.setDriftSpeed(o.optInt("drift_speed", 1));
             settings.setPressEffect(o.optInt("press_effect", 0));
             settings.setHapticStrength(o.optInt("haptic_strength", 1));
+            settings.setCustomDuration(o.optInt("custom_duration", 100));
+            settings.setCustomOvershoot(o.optInt("custom_overshoot", 100));
+            settings.setCustomStaggerMs(o.optInt("custom_stagger_ms", 45));
+            settings.setCustomDirection(o.optInt("custom_direction", 0));
+            settings.setCustomBg(o.optInt("custom_bg", 0));
+            settings.setCustomSurface(o.optInt("custom_surface", 0));
+            settings.setCustomText(o.optInt("custom_text", 0));
+            if (o.has("my_preset")) prefs.edit()
+                    .putString("my_preset", o.optString("my_preset", "")).apply();
             settings.setBatterySaver(o.optBoolean("battery_saver", false));
             settings.setDataLimitPause(o.optBoolean("data_limit_pause", false));
             UpdateChecker.setNotificationsOn(this,
@@ -3220,7 +3654,7 @@ public final class MainActivity extends Activity {
     private void choiceDialog(String title, String[] items, int current, ChoiceCb cb) {
         AlertDialog d = dialog().setTitle(title)
                 .setSingleChoiceItems(items, current, (dd, which) -> {
-                    dd.dismiss(); cb.onChoice(which);
+                    dd.dismiss(); safeAppearance(() -> cb.onChoice(which));
                 }).create();
         d.show();
         if (d.getWindow() != null)
@@ -3487,110 +3921,6 @@ public final class MainActivity extends Activity {
         paint.run();
     }
 
-    /** Animation style picker: every style moves differently — tap one and
-     *  the preview cards replay in that exact motion. */
-    private void showAnimationStyles() {
-        final int originalAnim = settings.animStyle();
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(8), dp(18), dp(12));
-        scroll.addView(box);
-        // Live preview: hero disc + 3 mini cards, replayed on every tap
-        LinearLayout preview = new LinearLayout(this);
-        preview.setOrientation(LinearLayout.VERTICAL);
-        preview.setGravity(Gravity.CENTER_HORIZONTAL);
-        preview.setBackground(Ui.outlined(this, Ui.CARD2, 16));
-        preview.setPadding(dp(14), dp(14), dp(14), dp(14));
-        Ui.LogoView pvLogo = new Ui.LogoView(this);
-        preview.addView(pvLogo, new LinearLayout.LayoutParams(dp(64), dp(64)));
-        LinearLayout[] pvCards = new LinearLayout[3];
-        for (int i = 0; i < 3; i++) {
-            pvCards[i] = new LinearLayout(this);
-            pvCards[i].setOrientation(LinearLayout.HORIZONTAL);
-            pvCards[i].setGravity(Gravity.CENTER_VERTICAL);
-            pvCards[i].setBackground(Ui.glassCard(this));
-            pvCards[i].setPadding(dp(12), dp(10), dp(12), dp(10));
-            pvCards[i].addView(new Ui.IconView(this, Ui.IconView.SHIELD, Ui.ACCENT),
-                    new LinearLayout.LayoutParams(dp(24), dp(24)));
-            TextView t = tv("Preview card " + (i + 1), 14, Ui.TEXT, true);
-            t.setPadding(dp(10), 0, 0, 0);
-            pvCards[i].addView(t);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.setMargins(0, dp(8), 0, 0);
-            preview.addView(pvCards[i], lp);
-        }
-        TextView pvLabel = tv("", 13, Ui.MUTED, false);
-        pvLabel.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
-        plp.setMargins(0, dp(10), 0, 0);
-        preview.addView(pvLabel, plp);
-        box.addView(preview, new LinearLayout.LayoutParams(-1, -2));
-        Runnable replay = () -> {
-            int st = settings.animStyle();
-            pvLabel.setText(Logic.ANIM_NAMES[st] + " — " + Logic.ANIM_DESCS[st]
-                    + (Ui.reducedMotion(this)
-                        ? "\nPhone Remove-animations is ON, so motion stays off."
-                        : ""));
-            if (!Ui.animOn(this)) return;
-            Ui.animateEnter(pvLogo, Logic.MOTION_ENTER_MS, 0, 1);
-            for (int i = 0; i < 3; i++)
-                Ui.animateEnter(pvCards[i], Logic.MOTION_ENTER_MS,
-                        Logic.animStaggers(st) && settings.animStagger()
-                                ? Logic.staggerDelayMs(i + 1) : 0, 1);
-        };
-        TextView[] rows = new TextView[Logic.ANIM_NAMES.length];
-        for (int i = 0; i < Logic.ANIM_NAMES.length; i++) {
-            final int idx = i;
-            TextView row = tv("", 15, Ui.TEXT, true);
-            row.setPadding(dp(14), dp(12), dp(14), dp(12));
-            row.setClickable(true);
-            row.setMinimumHeight(dp(52));
-            Ui.addRipple(row, 14);
-            row.setOnClickListener(v -> {
-                haptic(v);
-                settings.setAnimStyle(idx);
-                Ui.reloadMotion(this); // preview = actual, everywhere at once
-                for (int j = 0; j < rows.length; j++) {
-                    boolean sel = j == idx;
-                    rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
-                            + "\n     " + Logic.ANIM_DESCS[j]);
-                    rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
-                    rows[j].setBackground(sel
-                            ? Ui.outlined(this, Ui.CARD2, 14) : null);
-                }
-                replay.run();
-            });
-            rows[i] = row;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.setMargins(0, dp(6), 0, 0);
-            box.addView(row, lp);
-        }
-        int cur = settings.animStyle();
-        for (int j = 0; j < rows.length; j++) {
-            boolean sel = j == cur;
-            rows[j].setText((sel ? "●  " : "○  ") + Logic.ANIM_NAMES[j]
-                    + "\n     " + Logic.ANIM_DESCS[j]);
-            rows[j].setTextColor(sel ? Ui.ACCENT : Ui.TEXT);
-            rows[j].setBackground(sel ? Ui.outlined(this, Ui.CARD2, 14) : null);
-        }
-        AlertDialog d = dialog().setTitle("Animation style").setView(scroll)
-                .setPositiveButton("Done", (dd, w) -> selectTab(3))
-                .setNegativeButton("Cancel", (dd, w) -> {
-                    settings.setAnimStyle(originalAnim);
-                    Ui.reloadMotion(this);
-                    selectTab(3);
-                }).create();
-        d.setOnCancelListener(dd -> {
-            settings.setAnimStyle(originalAnim);
-            Ui.reloadMotion(this);
-        });
-        d.show();
-        if (d.getWindow() != null)
-            Ui.animateEnter(d.getWindow().getDecorView(),
-                    Logic.MOTION_PAGE_MS, 0, 1);
-        replay.run();
-    }
     private void importZip(Uri uri) {
         toast("Reading ZIP…");
         BG.execute(() -> {

@@ -591,4 +591,248 @@ ok - migration never overrides user setting
 ok - migration sets schema
 ok - changelog v1.9.5
 ok - changelog keeps v1.9.4 IP check
-ALL 593 TESTS PASSED
+ok - sanitize anim -5
+ok - sanitize ui -5
+ok - sanitize shape -5
+ok - sanitize glass -5
+ok - sanitize anim -4
+ok - sanitize ui -4
+ok - sanitize shape -4
+ok - sanitize glass -4
+ok - sanitize anim -3
+ok - sanitize ui -3
+ok - sanitize shape -3
+ok - sanitize glass -3
+ok - sanitize anim -2
+ok - sanitize ui -2
+ok - sanitize shape -2
+ok - sanitize glass -2
+ok - sanitize anim -1
+ok - sanitize ui -1
+ok - sanitize shape -1
+ok - sanitize glass -1
+ok - sanitize anim 0
+ok - sanitize ui 0
+ok - sanitize shape 0
+ok - sanitize glass 0
+ok - sanitize anim 1
+ok - sanitize ui 1
+ok - sanitize shape 1
+ok - sanitize glass 1
+ok - sanitize anim 2
+ok - sanitize ui 2
+ok - sanitize shape 2
+ok - sanitize glass 2
+ok - sanitize anim 3
+ok - sanitize ui 3
+ok - sanitize shape 3
+ok - sanitize glass 3
+ok - sanitize anim 4
+ok - sanitize ui 4
+ok - sanitize shape 4
+ok - sanitize glass 4
+ok - sanitize anim 5
+ok - sanitize ui 5
+ok - sanitize shape 5
+ok - sanitize glass 5
+ok - sanitize anim 6
+ok - sanitize ui 6
+ok - sanitize shape 6
+ok - sanitize glass 6
+ok - sanitize anim 7
+ok - sanitize ui 7
+ok - sanitize shape 7
+ok - sanitize glass 7
+ok - sanitize anim 8
+ok - sanitize ui 8
+ok - sanitize shape 8
+ok - sanitize glass 8
+ok - sanitize anim 9
+ok - sanitize ui 9
+ok - sanitize shape 9
+ok - sanitize glass 9
+ok - sanitize anim 10
+ok - sanitize ui 10
+ok - sanitize shape 10
+ok - sanitize glass 10
+ok - sanitize anim 11
+ok - sanitize ui 11
+ok - sanitize shape 11
+ok - sanitize glass 11
+ok - sanitize anim 12
+ok - sanitize ui 12
+ok - sanitize shape 12
+ok - sanitize glass 12
+ok - sanitize anim 13
+ok - sanitize ui 13
+ok - sanitize shape 13
+ok - sanitize glass 13
+ok - sanitize anim 14
+ok - sanitize ui 14
+ok - sanitize shape 14
+ok - sanitize glass 14
+ok - sanitize anim 15
+ok - sanitize ui 15
+ok - sanitize shape 15
+ok - sanitize glass 15
+ok - sanitize anim 16
+ok - sanitize ui 16
+ok - sanitize shape 16
+ok - sanitize glass 16
+ok - sanitize anim 17
+ok - sanitize ui 17
+ok - sanitize shape 17
+ok - sanitize glass 17
+ok - sanitize anim 18
+ok - sanitize ui 18
+ok - sanitize shape 18
+ok - sanitize glass 18
+ok - sanitize anim 19
+ok - sanitize ui 19
+ok - sanitize shape 19
+ok - sanitize glass 19
+ok - dedicated screens serial
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 0
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 1
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 2
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 3
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 4
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 5
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 6
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 7
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 8
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 9
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 10
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - transform finite style 11
+ok - changelog v1.9.6
+ok - changelog dedicated screen
+ok - overshoot 0 tames spring
+ok - overshoot 200 bigger
+ok - custom curve endpoints
+ok - custom directions distinct
+ok - clamp custom
+ok - realistic preview cards
+ok - no placeholder preview
+ok - no placeholder preview
+ok - no placeholder preview
+ALL 837 TESTS PASSED
