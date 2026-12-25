@@ -16,6 +16,8 @@ public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context ctx, Intent intent) {
         if (intent == null || !(Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction()))) return;
+        boolean replaced = Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction());
+        if (replaced) UpdateChecker.onPackageReplaced(ctx);
         WifiMonitorService.sync(ctx);
         UpdateChecker.schedule(ctx); // daily update notification check
         SharedPreferences prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);

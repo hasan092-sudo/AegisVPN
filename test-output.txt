@@ -576,4 +576,19 @@ ok - parse ipify ip-only
 ok - error json gives no ip, fallback continues
 ok - null json safe
 ok - changelog v1.9.4
-ALL 578 TESTS PASSED
+ok - resume from part offset
+ok - no part starts fresh
+ok - complete part not resumed
+ok - oversize part discarded
+ok - whats new after update
+ok - whats new only once
+ok - fresh install no whats new
+ok - pre-feature user gets whats new
+ok - migration keeps Device ID
+ok - migration keeps guide ticks
+ok - migration keeps usage
+ok - migration never overrides user setting
+ok - migration sets schema
+ok - changelog v1.9.5
+ok - changelog keeps v1.9.4 IP check
+ALL 593 TESTS PASSED

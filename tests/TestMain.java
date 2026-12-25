@@ -559,6 +559,26 @@ public final class TestMain {
         check(Logic.parseIpInfo("ipapi","{\"error\":true}")[0].isEmpty(),"error json gives no ip, fallback continues");
         check(Logic.parseIpInfo("ipapi",null)[0].isEmpty(),"null json safe");
         check(Logic.CHANGELOG.contains("v1.9.4"),"changelog v1.9.4");
+        // v1.9.5 seamless update + migration
+        check(Logic.resumeOffset(500,1000)==500,"resume from part offset");
+        check(Logic.resumeOffset(0,1000)==0,"no part starts fresh");
+        check(Logic.resumeOffset(1000,1000)==0,"complete part not resumed");
+        check(Logic.resumeOffset(1500,1000)==0,"oversize part discarded");
+        check(Logic.showWhatsNew("1.9.4","1.9.5",true),"whats new after update");
+        check(!Logic.showWhatsNew("1.9.5","1.9.5",true),"whats new only once");
+        check(!Logic.showWhatsNew("","1.9.5",false),"fresh install no whats new");
+        check(Logic.showWhatsNew("","1.9.5",true),"pre-feature user gets whats new");
+        java.util.Map<String,Object> oldPrefs=new java.util.HashMap<>();
+        oldPrefs.put("device_id","Aegis-TMQY"); oldPrefs.put("guide_step_3",true);
+        oldPrefs.put("usage_sessions","123,456"); oldPrefs.put("killswitch",false);
+        java.util.Map<String,Object> mig=Logic.migratePrefs(oldPrefs);
+        check("Aegis-TMQY".equals(mig.get("device_id")),"migration keeps Device ID");
+        check(Boolean.TRUE.equals(mig.get("guide_step_3")),"migration keeps guide ticks");
+        check("123,456".equals(mig.get("usage_sessions")),"migration keeps usage");
+        check(Boolean.FALSE.equals(mig.get("killswitch")),"migration never overrides user setting");
+        check(Integer.valueOf(Logic.PREFS_SCHEMA).equals(mig.get("prefs_schema")),"migration sets schema");
+        check(Logic.CHANGELOG.contains("v1.9.5"),"changelog v1.9.5");
+        check(Logic.CHANGELOG.contains("v1.9.4"),"changelog keeps v1.9.4 IP check");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

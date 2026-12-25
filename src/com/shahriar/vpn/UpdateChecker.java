@@ -224,38 +224,123 @@ public final class UpdateChecker {
             return out;
         }
         File tmp = new File(out.getParent(), out.getName() + ".part");
+        // Resume: keep the .part file across cancel/failure and ask the
+        // server for only the missing bytes (Range). GitHub serves 206;
+        // a 200 answer means restart from zero, handled below.
+        long offset = Logic.resumeOffset(tmp.exists() ? tmp.length() : 0,
+                rel.apkSize);
+        if (offset == 0 && tmp.exists()) tmp.delete();
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL(rel.apkUrl).openConnection();
             conn.setRequestProperty("User-Agent", "AegisVPN/" + MainActivity.VERSION);
+            if (offset > 0) conn.setRequestProperty("Range", "bytes=" + offset + "-");
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            if (conn.getResponseCode() / 100 != 2) return null;
-            long total = conn.getContentLengthLong();
-            if (total <= 0) total = rel.apkSize;
-            long done = 0;
+            int code = conn.getResponseCode();
+            if (code / 100 != 2) return null; // .part kept for next resume
+            boolean append = offset > 0 && code == 206;
+            if (!append) offset = 0;
+            long total = rel.apkSize > 0 ? rel.apkSize
+                    : offset + Math.max(0, conn.getContentLengthLong());
+            long done = offset;
+            if (progress != null && done > 0) progress.onProgress(done, total);
             try (InputStream in = conn.getInputStream();
-                 FileOutputStream fos = new FileOutputStream(tmp)) {
+                 FileOutputStream fos = new FileOutputStream(tmp, append)) {
                 byte[] buf = new byte[65536];
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (downloadCancelled) { tmp.delete(); return null; }
+                    if (downloadCancelled) return null; // .part kept, resumable
                     fos.write(buf, 0, n);
                     done += n;
                     if (progress != null) progress.onProgress(done, total);
                 }
             }
-            if (rel.apkSize > 0 && tmp.length() != rel.apkSize) {
-                tmp.delete(); return null;
-            }
+            if (rel.apkSize > 0 && tmp.length() != rel.apkSize) return null;
             if (!hashOk(tmp, rel)) { tmp.delete(); return null; }
             if (out.exists()) out.delete();
-            if (!tmp.renameTo(out)) { tmp.delete(); return null; }
+            if (!tmp.renameTo(out)) return null;
             return out;
         } catch (Exception e) {
-            tmp.delete();
-            return null;
+            return null; // .part kept: next attempt resumes, not restarts
         }
+    }
+
+    // ---- seamless update state: survive install, reopen as new ----
+    public static void savePendingState(Context c, String from, String to, int tab) {
+        prefs(c).edit()
+                .putString("pending_update_from", from == null ? "" : from)
+                .putString("pending_update_to", to == null ? "" : to)
+                .putInt("restore_tab", Math.max(0, Math.min(3, tab)))
+                .putLong("pending_update_ms", System.currentTimeMillis())
+                .commit();
+    }
+    public static String pendingTo(Context c) {
+        return prefs(c).getString("pending_update_to", "");
+    }
+    public static void clearPendingState(Context c) {
+        prefs(c).edit().remove("pending_update_from")
+                .remove("pending_update_to").remove("pending_update_ms").apply();
+    }
+    /** One-time prefs migration; never removes or rewrites user data. */
+    public static void migrate(Context c) {
+        SharedPreferences p = prefs(c);
+        if (p.getInt("prefs_schema", 0) >= Logic.PREFS_SCHEMA) return;
+        java.util.Map<String, Object> migrated = Logic.migratePrefs(p.getAll());
+        SharedPreferences.Editor e = p.edit();
+        for (java.util.Map.Entry<String, Object> en : migrated.entrySet()) {
+            if (p.contains(en.getKey()) && !"prefs_schema".equals(en.getKey()))
+                continue; // existing value wins, untouched
+            Object v = en.getValue();
+            if (v instanceof Boolean) e.putBoolean(en.getKey(), (Boolean) v);
+            else if (v instanceof Integer) e.putInt(en.getKey(), (Integer) v);
+            else if (v instanceof Long) e.putLong(en.getKey(), (Long) v);
+            else if (v instanceof String) e.putString(en.getKey(), (String) v);
+        }
+        e.apply();
+    }
+    /** After MY_PACKAGE_REPLACED: refresh widget/tile (new name/logo),
+     *  try to reopen the app as the new version, and post a tap-to-open
+     *  notification as the guaranteed path (Android may block background
+     *  activity starts). */
+    public static void onPackageReplaced(Context c) {
+        migrate(c);
+        VpnWidget.refreshAll(c);
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.service.quicksettings.TileService.requestListeningState(c,
+                        new android.content.ComponentName(c, VpnTileService.class));
+            } catch (Exception ignored) { }
+        }
+        Intent open = new Intent(c, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("just_updated", true);
+        NotificationManager nm = (NotificationManager)
+                c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null && (Build.VERSION.SDK_INT < 24 || nm.areNotificationsEnabled())) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL,
+                        "App updates", NotificationManager.IMPORTANCE_DEFAULT);
+                ch.setDescription("Tells you when a new Aegis VPN version is published");
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(c, CHANNEL)
+                    : new Notification.Builder(c);
+            String text = "Aegis VPN updated to v" + MainActivity.VERSION
+                    + " — profiles and settings kept. Tap to open.";
+            b.setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("Aegis VPN updated")
+                    .setContentText(text)
+                    .setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setAutoCancel(true)
+                    .setContentIntent(PendingIntent.getActivity(c, 23, open,
+                            PendingIntent.FLAG_UPDATE_CURRENT
+                                    | PendingIntent.FLAG_IMMUTABLE));
+            try { nm.notify(NOTIFY_ID + 1, b.build()); } catch (Exception ignored) { }
+        }
+        try { c.startActivity(open); } catch (Exception ignored) { }
     }
 
     private static boolean hashOk(File f, Release rel) {

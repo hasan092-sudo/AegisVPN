@@ -73,7 +73,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.4";
+    public static final String VERSION = "1.9.5";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -143,6 +143,7 @@ public final class MainActivity extends Activity {
         ctl = VpnController.get(this);
         settings = new AppSettings(this);
         prefs = getSharedPreferences("shahriar_vpn", MODE_PRIVATE);
+        UpdateChecker.migrate(this); // keep all data, add new defaults only
         // Auto-label older profiles (detected, not guessed) off main thread
         // so cold launch stays instant.
         BG.execute(() -> {
@@ -172,8 +173,17 @@ public final class MainActivity extends Activity {
         maybeAppLock();
         if (!prefs.getBoolean("onboarded", false) && !lockPending)
             ui.postDelayed(this::showOnboarding, 1200);
-        else if (!lockPending)
-            ui.postDelayed(() -> maybeAutoUpdateCheck(false), 1600);
+        else if (!lockPending) {
+            // Just updated: reopened as new — What's New once, same tab
+            // (restore_tab already applied in buildShell), data kept.
+            String lastSeen = prefs.getString("last_seen_version", "");
+            boolean whatsNew = Logic.showWhatsNew(lastSeen, VERSION,
+                    prefs.getBoolean("onboarded", false));
+            prefs.edit().putString("last_seen_version", VERSION).apply();
+            UpdateChecker.clearPendingState(this);
+            if (whatsNew) ui.postDelayed(this::showWhatsNew, 900);
+            else ui.postDelayed(() -> maybeAutoUpdateCheck(false), 1600);
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -3830,6 +3840,12 @@ public final class MainActivity extends Activity {
                 catch (Exception e) { toast(e.getMessage()); }
             }
         });
+        TextView backup = tv("Back up settings first (optional)", 14.5f, Ui.ACCENT, true);
+        backup.setGravity(Gravity.CENTER);
+        backup.setPadding(dp(18), dp(13), dp(18), dp(4));
+        backup.setClickable(true);
+        backup.setOnClickListener(v -> { haptic(v); exportBackup(); });
+        box.addView(backup);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
@@ -3861,6 +3877,18 @@ public final class MainActivity extends Activity {
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
         }
         Ui.animateEnter(logo, Logic.MOTION_ENTER_MS, 0, 1);
+    }
+
+    /** Shown once after an update installs and the app reopens. */
+    private void showWhatsNew() {
+        if (isFinishing() || isDestroyed() || lockPending) return;
+        String notes = Logic.CHANGELOG;
+        int cut = notes.indexOf("\n\n");
+        if (cut > 0) notes = notes.substring(0, cut);
+        dialog().setTitle("Updated to Aegis VPN v" + VERSION)
+                .setMessage(notes + "\n\nYour profiles, settings, Device ID "
+                        + "and guide progress were kept — nothing to set up again.")
+                .setPositiveButton("Got it", null).show();
     }
 
     private void startUpdateDownload(UpdateChecker.Release rel) {
@@ -3915,6 +3943,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 toast("Downloaded — opening installer");
+                UpdateChecker.savePendingState(this, VERSION, rel.version(), tab);
                 try { startActivity(UpdateChecker.installIntent(this, apk)); }
                 catch (Exception e) { toast("Installer failed: " + e.getMessage()); }
             });

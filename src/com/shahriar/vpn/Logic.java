@@ -1155,8 +1155,44 @@ public final class Logic {
         }
         return new String[]{ip, country, city, org};
     }
+    // ---- v1.9.5 seamless update + migration (pure, tested) ----
+    public static final int PREFS_SCHEMA = 2;
+    /** Resume offset for a partial update download; 0 = start fresh.
+     *  A part file at/over the full size is not resumable. */
+    public static long resumeOffset(long partBytes, long totalBytes) {
+        if (partBytes <= 0 || totalBytes <= 0 || partBytes >= totalBytes) return 0;
+        return partBytes;
+    }
+    /** Show What's New once after an update: only when a previous
+     *  version was seen (or the user was already onboarded before this
+     *  feature existed) and it is older than the running version. */
+    public static boolean showWhatsNew(String lastSeen, String current,
+                                       boolean onboarded) {
+        if (current == null || current.isEmpty()) return false;
+        if (lastSeen == null || lastSeen.isEmpty()) return onboarded;
+        return compareVersions(lastSeen, current) < 0;
+    }
+    /** Migrate a prefs map old->new: every existing key/value is kept
+     *  exactly (profiles/settings/Device ID/guide ticks/usage live in
+     *  these keys and files); only missing defaults + schema are added. */
+    public static java.util.Map<String, Object> migratePrefs(
+            java.util.Map<String, ?> old) {
+        java.util.Map<String, Object> out = new java.util.HashMap<>();
+        if (old != null) out.putAll(old);
+        out.putIfAbsent("update_notifications", Boolean.TRUE);
+        out.putIfAbsent("killswitch", Boolean.TRUE);
+        out.put("prefs_schema", PREFS_SCHEMA);
+        return out;
+    }
     public static final String CHANGELOG =
-            "v1.9.4 — IP check now works in every state: VPN off or "
+            "v1.9.5 — Seamless updates: download resumes where it stopped "
+            + "if interrupted, one-tap install, then the app reopens by "
+            + "itself on the same tab with a What's New box. Name/logo "
+            + "changes apply to launcher, widget, tile and notifications "
+            + "after update. Profiles, settings, Device ID, guide "
+            + "progress and usage are migrated and kept — nothing to "
+            + "set up again. Includes v1.9.4 IP check in every state.\n\n"
+            + "v1.9.4 — IP check now works in every state: VPN off or "
             + "paused shows your real/direct IP labelled as such, "
             + "connected shows the VPN IP, blocked explains the Kill "
             + "Switch is stopping internet with retry. Five IP services "
