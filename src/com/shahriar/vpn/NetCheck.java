@@ -12,7 +12,7 @@ public final class NetCheck {
     private NetCheck() {}
 
     public static final class IpInfo {
-        public String ip = "", country = "", city = "", org = "";
+        public String ip = "", country = "", city = "", org = "", source = "";
         public String error = null;
     }
 
@@ -21,6 +21,9 @@ public final class NetCheck {
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
         c.setRequestProperty("User-Agent", "AegisVPN");
+        int code = c.getResponseCode();
+        if (code < 200 || code >= 300) { c.disconnect();
+            throw new java.io.IOException("HTTP " + code); }
         StringBuilder sb = new StringBuilder();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(
                 c.getInputStream(), StandardCharsets.UTF_8))) {
@@ -33,31 +36,39 @@ public final class NetCheck {
     }
 
     public static String jsonField(String json, String key) {
-        String pat = "\"" + key + "\"";
-        int i = json.indexOf(pat);
-        if (i < 0) return "";
-        if (json == null) return "";
-        int colon = json.indexOf(':', i + pat.length());
-        if (colon < 0) return "";
-        String rest = json.substring(colon + 1).trim();
-        if (!rest.startsWith("\"")) return ""; // null/number/bool: not a string field
-        int q1 = json.indexOf('"', colon);
-        int q2 = json.indexOf('"', q1 + 1);
-        return (q1 < 0 || q2 < 0) ? "" : json.substring(q1 + 1, q2);
+        return Logic.jsonField(json, key);
     }
+
+    // Fallback chain: one service down/rate-limited must not blank the
+    // result. Works connected, paused, blocked or off — the caller
+    // labels whose IP it is by VPN state.
+    private static final String[][] IP_ENDPOINTS = {
+        {"ipapi", "https://ipapi.co/json/"},
+        {"ipwho", "https://ipwho.is/"},
+        {"ip-api", "https://ip-api.com/json/"},
+        {"ifconfig", "https://ifconfig.co/json"},
+        {"ipify", "https://api.ipify.org?format=json"},
+    };
 
     public static IpInfo publicIp() {
         IpInfo info = new IpInfo();
-        try {
-            String json = get("https://ipapi.co/json/", 10000);
-            info.ip = jsonField(json, "ip");
-            info.country = jsonField(json, "country_name");
-            info.city = jsonField(json, "city");
-            info.org = jsonField(json, "org");
-            if (info.ip.isEmpty()) info.error = "empty response";
-        } catch (Exception e) {
-            info.error = e.getClass().getSimpleName() + ": " + e.getMessage();
+        StringBuilder errs = new StringBuilder();
+        for (String[] ep : IP_ENDPOINTS) {
+            try {
+                String[] f = Logic.parseIpInfo(ep[0], get(ep[1], 8000));
+                if (!f[0].isEmpty()) {
+                    info.ip = f[0]; info.country = f[1];
+                    info.city = f[2]; info.org = f[3]; info.source = ep[0];
+                    info.error = null;
+                    return info;
+                }
+                errs.append(ep[0]).append(": empty; ");
+            } catch (Exception e) {
+                errs.append(ep[0]).append(": ")
+                    .append(e.getClass().getSimpleName()).append("; ");
+            }
         }
+        info.error = errs.toString().trim();
         return info;
     }
 

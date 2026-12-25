@@ -562,4 +562,18 @@ ok - changelog v1.9.3
 ok - log redacts IP
 ok - log redacts key-like token
 ok - log keeps normal text
-ALL 564 TESTS PASSED
+ok - off IP labelled real/direct
+ok - paused IP labelled real/direct
+ok - connected IP labelled VPN
+ok - blocked explains kill switch
+ok - off failure has retry
+ok - direct IP never called leak
+ok - parse ipapi
+ok - parse ip-api
+ok - parse ipwho
+ok - parse ifconfig
+ok - parse ipify ip-only
+ok - error json gives no ip, fallback continues
+ok - null json safe
+ok - changelog v1.9.4
+ALL 578 TESTS PASSED

@@ -539,6 +539,26 @@ public final class TestMain {
         check(!Logic.redactLog("ip 203.0.113.8 key ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd").contains("203.0"),"log redacts IP");
         check(!Logic.redactLog("k ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd").contains("ABCDEFGHIJ"),"log redacts key-like token");
         check(Logic.redactLog("connected Singapore").equals("connected Singapore"),"log keeps normal text");
+        // v1.9.4 IP check every state + fallback parsing
+        check(Logic.ipStateLabel(Logic.UiState.OFF,true).contains("real/direct"),"off IP labelled real/direct");
+        check(Logic.ipStateLabel(Logic.UiState.PAUSED,true).contains("real/direct"),"paused IP labelled real/direct");
+        check(Logic.ipStateLabel(Logic.UiState.CONNECTED,true).contains("VPN server IP"),"connected IP labelled VPN");
+        check(Logic.ipStateLabel(Logic.UiState.BLOCKED,false).contains("Kill Switch"),"blocked explains kill switch");
+        check(Logic.ipStateLabel(Logic.UiState.OFF,false).contains("retry"),"off failure has retry");
+        check(!Logic.ipStateLabel(Logic.UiState.OFF,true).toLowerCase().contains("leak"),"direct IP never called leak");
+        String[] a=Logic.parseIpInfo("ipapi","{\"ip\":\"1.2.3.4\",\"country_name\":\"Bangladesh\",\"city\":\"Bogura\",\"org\":\"ISP\"}");
+        check(a[0].equals("1.2.3.4")&&a[1].equals("Bangladesh")&&a[2].equals("Bogura")&&a[3].equals("ISP"),"parse ipapi");
+        String[] b=Logic.parseIpInfo("ip-api","{\"query\":\"5.6.7.8\",\"country\":\"Singapore\",\"city\":\"Singapore\",\"isp\":\"Proton\"}");
+        check(b[0].equals("5.6.7.8")&&b[1].equals("Singapore")&&b[3].equals("Proton"),"parse ip-api");
+        String[] cw=Logic.parseIpInfo("ipwho","{\"ip\":\"9.9.9.9\",\"country\":\"Japan\",\"city\":\"Tokyo\",\"connection\":{\"isp\":\"NTT\"}}");
+        check(cw[0].equals("9.9.9.9")&&cw[1].equals("Japan")&&cw[3].equals("NTT"),"parse ipwho");
+        String[] d=Logic.parseIpInfo("ifconfig","{\"ip\":\"8.8.8.8\",\"country\":\"USA\",\"city\":\"NYC\",\"asn_org\":\"Google\"}");
+        check(d[0].equals("8.8.8.8")&&d[3].equals("Google"),"parse ifconfig");
+        String[] e=Logic.parseIpInfo("ipify","{\"ip\":\"7.7.7.7\"}");
+        check(e[0].equals("7.7.7.7")&&e[1].isEmpty(),"parse ipify ip-only");
+        check(Logic.parseIpInfo("ipapi","{\"error\":true}")[0].isEmpty(),"error json gives no ip, fallback continues");
+        check(Logic.parseIpInfo("ipapi",null)[0].isEmpty(),"null json safe");
+        check(Logic.CHANGELOG.contains("v1.9.4"),"changelog v1.9.4");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

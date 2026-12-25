@@ -1103,8 +1103,65 @@ public final class Logic {
     /** Tools sections, serial: proof first, then measure, then records. */
     public static final String[] TOOLS_SECTIONS = {
         "KILL SWITCH PROOF", "LEAK & SPEED", "DATA USAGE", "CONNECTION LOG"};
+    // ---- v1.9.4 IP check in every state ----
+    /** Label for an IP result by VPN state. Direct IP while off/paused
+     *  is expected, never a "leak". */
+    public static String ipStateLabel(UiState s, boolean hasIp) {
+        if (!hasIp) return s == UiState.BLOCKED
+                ? "Blocked — Kill Switch is stopping all internet, so no IP "
+                  + "can be seen. That is the protection working. Tap "
+                  + "Reconnect, or Disconnect — restore internet, then retry."
+                : "Could not reach the IP service. Check your internet, "
+                  + "then tap Check my IP to retry.";
+        switch (s) {
+            case CONNECTED: return "VPN connected — this is the VPN server IP, not yours.";
+            case RECONNECTING: return "VPN reconnecting — treat this IP as unprotected until Connected.";
+            case PAUSED: return "VPN paused — this is your real/direct IP.";
+            case BLOCKED: return "VPN blocked — internet should not work; if an IP shows, reconnect or disconnect-restore now.";
+            default: return "VPN off — this is your real/direct IP.";
+        }
+    }
+    public static String jsonField(String json, String key) {
+        if (json == null) return "";
+        String pat = "\"" + key + "\"";
+        int i = json.indexOf(pat);
+        if (i < 0) return "";
+        int colon = json.indexOf(':', i + pat.length());
+        if (colon < 0) return "";
+        String rest = json.substring(colon + 1).trim();
+        if (!rest.startsWith("\"")) return "";
+        int q1 = json.indexOf('"', colon);
+        int q2 = json.indexOf('"', q1 + 1);
+        return (q1 < 0 || q2 < 0) ? "" : json.substring(q1 + 1, q2);
+    }
+    /** Parse one IP endpoint response. Returns {ip,country,city,org}. */
+    public static String[] parseIpInfo(String source, String json) {
+        String ip = "", country = "", city = "", org = "";
+        if ("ipapi".equals(source)) {
+            ip = jsonField(json, "ip"); country = jsonField(json, "country_name");
+            city = jsonField(json, "city"); org = jsonField(json, "org");
+        } else if ("ip-api".equals(source)) {
+            ip = jsonField(json, "query"); country = jsonField(json, "country");
+            city = jsonField(json, "city"); org = jsonField(json, "isp");
+            if (org.isEmpty()) org = jsonField(json, "org");
+        } else if ("ipwho".equals(source)) {
+            ip = jsonField(json, "ip"); country = jsonField(json, "country");
+            city = jsonField(json, "city"); org = jsonField(json, "isp");
+        } else if ("ifconfig".equals(source)) {
+            ip = jsonField(json, "ip"); country = jsonField(json, "country");
+            city = jsonField(json, "city"); org = jsonField(json, "asn_org");
+        } else if ("ipify".equals(source)) {
+            ip = jsonField(json, "ip");
+        }
+        return new String[]{ip, country, city, org};
+    }
     public static final String CHANGELOG =
-            "v1.9.3 — New premium visual layer: layered aurora background (no "
+            "v1.9.4 — IP check now works in every state: VPN off or "
+            + "paused shows your real/direct IP labelled as such, "
+            + "connected shows the VPN IP, blocked explains the Kill "
+            + "Switch is stopping internet with retry. Five IP services "
+            + "with fallback, so one failing no longer blanks the result.\n\n"
+            + "v1.9.3 — New premium visual layer: layered aurora background (no "
             + "cheap dotted map), cohesive cyan-mint brand, gradient "
             + "surfaces, refined hero/nav/icons/typography, big premium "
             + "update box. Diagram-first reorganisation: everything was scattered, "

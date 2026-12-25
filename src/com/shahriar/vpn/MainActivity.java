@@ -73,7 +73,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.3";
+    public static final String VERSION = "1.9.4";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -2789,20 +2789,28 @@ public final class MainActivity extends Activity {
 
     // ---------------- checks & tests ----------------
     private void checkIp() {
+        // Always runs — connected, paused, blocked or off. The label
+        // says whose IP it is; direct IP while off is never a "leak".
+        Logic.UiState state = ctl.uiState();
         ipValue.setText("Checking…");
+        ipSub.setText(Logic.ipStateLabel(state, true));
         BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             ui.post(() -> {
-                if (info.error != null) {
-                    ipValue.setText("No internet / blocked");
-                    ipSub.setText("IP check failed — Kill Switch may be blocking. ("
-                            + info.error + ")");
+                Logic.UiState now = ctl.uiState();
+                if (info.error != null || info.ip.isEmpty()) {
+                    ipValue.setText(now == Logic.UiState.BLOCKED
+                            ? "Blocked — no IP visible" : "IP check failed");
+                    ipSub.setText(Logic.ipStateLabel(now, false)
+                            + (info.error == null ? "" : " (" + info.error + ")"));
                 } else {
                     ipValue.setText(info.ip);
-                    ipSub.setText(info.country
+                    ipSub.setText(Logic.ipStateLabel(now, true) + "\n"
+                            + (info.country.isEmpty() ? "Location unknown" : info.country)
                             + (info.city.isEmpty() ? "" : " (" + info.city + ")")
                             + (info.org.isEmpty() ? "" : "  •  " + info.org));
-                    maybeAutoLabelCountry(info.country);
+                    if (now == Logic.UiState.CONNECTED)
+                        maybeAutoLabelCountry(info.country);
                 }
             });
         });
@@ -2906,14 +2914,22 @@ public final class MainActivity extends Activity {
                     : Logic.configValue(settings.applyTo(p.conf), "DNS");
             ui.post(() -> {
                 StringBuilder sb = new StringBuilder();
-                sb.append("VPN: ").append(ctl.isTunnelUp() ? "Connected ✓"
-                        : ctl.isBlocked() ? "Blocked by kill switch" : "Off");
-                if (info.error != null)
-                    sb.append("\nPublic IP: check failed (").append(info.error).append(")");
+                Logic.UiState st = ctl.uiState();
+                sb.append("VPN: ").append(st == Logic.UiState.CONNECTED ? "Connected ✓"
+                        : st == Logic.UiState.BLOCKED ? "Blocked by kill switch"
+                        : st == Logic.UiState.PAUSED ? "Paused" : "Off");
+                if (info.error != null || info.ip.isEmpty())
+                    sb.append("\nPublic IP: none visible. ")
+                      .append(Logic.ipStateLabel(st, false))
+                      .append(" (").append(info.error).append(")");
                 else sb.append("\nPublic IP: ").append(info.ip).append(" — ")
-                        .append(info.country)
+                        .append(info.country.isEmpty() ? "location unknown" : info.country)
                         .append(info.city.isEmpty() ? "" : " (" + info.city + ")")
-                        .append(info.org.isEmpty() ? "" : "\nNetwork: " + info.org);
+                        .append(info.org.isEmpty() ? "" : "\nNetwork: " + info.org)
+                        .append("\n").append(Logic.ipStateLabel(st, true))
+                        .append(st == Logic.UiState.CONNECTED
+                                ? "" : "\nNot a leak: the VPN is not connected, "
+                                  + "so your direct IP is expected here.");
                 sb.append("\n").append(dns);
                 if (confDns != null) sb.append("\nConfigured DNS: ").append(confDns);
                 sb.append("\nIPv6 block: ").append(settings.blockIpv6() ? "ON" : "OFF");
@@ -3056,7 +3072,10 @@ public final class MainActivity extends Activity {
                 + "Kill Switch: " + (ctl.isKillSwitchOn() ? "ON" : "OFF")
                 + "  •  Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
                 + "  •  Block without VPN: " + (ctl.isLockdown() ? "ON" : "OFF") + "\n"
-                + "Public IP: " + (info.error != null ? "check failed (" + info.error + ")" : info.ip + " — " + info.country) + "\n"
+                + "Public IP: " + (info.error != null || info.ip.isEmpty()
+                        ? "none visible — " + Logic.ipStateLabel(ctl.uiState(), false)
+                        : info.ip + " — " + info.country + " — "
+                          + Logic.ipStateLabel(ctl.uiState(), true)) + "\n"
                 + dns + "\nIPv6 block: " + (settings.blockIpv6() ? "ON" : "OFF")
                 + "\nPing: " + (ping < 0 ? "failed" : ping + " ms")
                 + "\nHandshake: " + (ctl.handshakeAgeSec() < 0 ? "none" : ctl.handshakeAgeSec() + "s ago")
