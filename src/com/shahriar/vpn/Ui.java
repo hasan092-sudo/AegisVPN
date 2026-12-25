@@ -56,8 +56,8 @@ public final class Ui {
         int theme = prefs.getInt("theme", 0); // 0 system, 1 dark, 2 light
         boolean sysDark = (ctx.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        dark = theme == 1 || (theme == 0 && sysDark) || theme == 0 && !sysDark && false;
-        if (theme == 0) dark = true; // premium dark is the brand default
+        // Theme 0 = System: genuinely follows the phone's dark/light mode.
+        dark = theme == 1 || (theme == 0 && sysDark);
         int style = Logic.clampUiStyle(prefs.getInt("ui_style", 0));
         int[] pal = Logic.uiPalette(style, dark);
         BG = pal[0]; BG2 = pal[1]; CARD = pal[2]; CARD2 = pal[3]; STROKE = pal[4];
@@ -169,11 +169,52 @@ public final class Ui {
         v.setAlpha(1f); v.setTranslationX(0f); v.setTranslationY(0f);
         v.setScaleX(1f); v.setScaleY(1f); v.setRotationX(0f);
     }
-    /** Entrance in the chosen style. dir: +1 forward, -1 back, 0 neutral. */
+    /** Entrance in the chosen style. dir: +1 forward, -1 back, 0 neutral.
+     *  One tracked animator per view, generation-guarded: a superseded
+     *  animator's cancel/end callbacks are no-ops, so enter/exit/press
+     *  can never fight over the same transform (and View tags, which
+     *  other code may own, are never touched). */
+    private static final java.util.WeakHashMap<View, ValueAnimator>
+            trackedAnimators = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<View, Integer>
+            trackedGenerations = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<View, View.OnAttachStateChangeListener>
+            detachListeners = new java.util.WeakHashMap<>();
+    private static int nextGeneration(View v) {
+        Integer g = trackedGenerations.get(v);
+        int next = (g == null ? 0 : g) + 1;
+        trackedGenerations.put(v, next);
+        return next;
+    }
+    private static boolean isCurrent(View v, int generation) {
+        Integer g = trackedGenerations.get(v);
+        return g != null && g == generation;
+    }
     private static void cancelTracked(View v) {
-        Object t = v.getTag();
-        if (t instanceof ValueAnimator) ((ValueAnimator) t).cancel();
-        v.setTag(null);
+        nextGeneration(v); // supersede: old callbacks become no-ops
+        ValueAnimator a = trackedAnimators.remove(v);
+        if (a != null) a.cancel();
+        View.OnAttachStateChangeListener l = detachListeners.remove(v);
+        if (l != null) v.removeOnAttachStateChangeListener(l);
+    }
+    private static void trackAnimator(View v, ValueAnimator a,
+                                      int generation) {
+        trackedAnimators.put(v, a);
+        View.OnAttachStateChangeListener old = detachListeners.remove(v);
+        if (old != null) v.removeOnAttachStateChangeListener(old);
+        View.OnAttachStateChangeListener l =
+                new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View x) { }
+            @Override public void onViewDetachedFromWindow(View x) {
+                // Detach cancels the CURRENT animator; its listener
+                // (still current generation) resets/finishes once.
+                if (isCurrent(v, generation)) a.cancel();
+                detachListeners.remove(v);
+                v.removeOnAttachStateChangeListener(this);
+            }
+        };
+        detachListeners.put(v, l);
+        v.addOnAttachStateChangeListener(l);
     }
     public static void animateEnter(View v, long baseMs, long delayMs, int dir) {
         try { animateEnterImpl(v, baseMs, delayMs, dir); }
@@ -184,32 +225,30 @@ public final class Ui {
         int style = effectiveStyle(c);
         v.animate().cancel(); cancelTracked(v);
         if (style == Logic.ANIM_OFF) { resetTransform(v); return; }
+        final int generation = nextGeneration(v);
         final float density = v.getResources().getDisplayMetrics().density;
         final int d = dir == 0 ? 1 : dir;
         applyTransform(v, style, 0f, d, density);
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(dur(c, baseMs));
         a.setStartDelay(delayMs);
-        a.addUpdateListener(an -> applyTransform(v, style,
-                (Float) an.getAnimatedValue(), d, density));
+        a.addUpdateListener(an -> {
+            if (isCurrent(v, generation)) applyTransform(v, style,
+                    (Float) an.getAnimatedValue(), d, density);
+        });
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator an) {
-                if (v.getTag() == a) v.setTag(null);
+                if (!isCurrent(v, generation)) return;
+                trackedAnimators.remove(v);
                 resetTransform(v);
             }
             @Override public void onAnimationCancel(android.animation.Animator an) {
-                if (v.getTag() == a) v.setTag(null);
+                if (!isCurrent(v, generation)) return;
+                trackedAnimators.remove(v);
                 resetTransform(v);
             }
         });
-        v.setTag(a);
-        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override public void onViewAttachedToWindow(View x) { }
-            @Override public void onViewDetachedFromWindow(View x) {
-                a.cancel(); resetTransform(v);
-                v.removeOnAttachStateChangeListener(this);
-            }
-        });
+        trackAnimator(v, a, generation);
         a.start();
     }
     /** Exit in the chosen style (reverse transform, exit ~70% of enter). */
@@ -223,16 +262,22 @@ public final class Ui {
         int style = effectiveStyle(c);
         v.animate().cancel(); cancelTracked(v);
         if (style == Logic.ANIM_OFF) { resetTransform(v); if (end != null) end.run(); return; }
+        final int generation = nextGeneration(v);
         final float density = v.getResources().getDisplayMetrics().density;
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(dur(c, baseMs));
         // Exit = entrance transform played backwards along the same curve.
-        a.addUpdateListener(an -> applyTransform(v, style,
-                1f - (Float) an.getAnimatedValue(), 1, density));
+        a.addUpdateListener(an -> {
+            if (isCurrent(v, generation)) applyTransform(v, style,
+                    1f - (Float) an.getAnimatedValue(), 1, density);
+        });
         final boolean[] done = {false};
         Runnable finish = () -> {
-            if (done[0]) return; done[0] = true;
-            if (v.getTag() == a) v.setTag(null);
+            // Superseded by a newer enter/press: the exit end action
+            // (remove overlay etc.) must NOT run.
+            if (done[0] || !isCurrent(v, generation)) return;
+            done[0] = true;
+            trackedAnimators.remove(v);
             resetTransform(v);
             if (end != null) end.run();
         };
@@ -240,7 +285,7 @@ public final class Ui {
             @Override public void onAnimationEnd(android.animation.Animator an) { finish.run(); }
             @Override public void onAnimationCancel(android.animation.Animator an) { finish.run(); }
         });
-        v.setTag(a);
+        trackAnimator(v, a, generation);
         a.start();
     }
 
@@ -252,20 +297,26 @@ public final class Ui {
     private static void pressFeedbackImpl(View v) {
         Context c = v.getContext();
         int press = pressEffect; // 0 follow style, 1 none, 2 scale, 3 fade
-        if (press == 1) return;
+        if (press == 1 || reducedMotion(c)) return;
         int style = press == 2 ? Logic.ANIM_SCALE
                 : press == 3 ? Logic.ANIM_FADE : effectiveStyle(c);
         if (style == Logic.ANIM_OFF || style == Logic.ANIM_MINIMAL) return;
         v.animate().cancel(); cancelTracked(v);
+        final int generation = nextGeneration(v);
         float density = v.getResources().getDisplayMetrics().density;
-        // compress phase, then release along the style's own curve
+        // compress phase, then release along the style's own curve.
+        // Both phases are tracked ValueAnimators under one generation:
+        // a newer enter/exit/press supersedes the release instead of
+        // the old ViewPropertyAnimator end-action starting a fight.
         Runnable release = () -> {
+            if (!isCurrent(v, generation)) return;
             ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
             a.setDuration(dur(c, Logic.MOTION_MICRO_MS));
             float sx = v.getScaleX(), sy = v.getScaleY();
             float tx = v.getTranslationX(), ty = v.getTranslationY();
             float rx = v.getRotationX(), al = v.getAlpha();
             a.addUpdateListener(an -> {
+                if (!isCurrent(v, generation)) return;
                 float k = 1f - Logic.animCurve(style, (Float) an.getAnimatedValue());
                 v.setScaleX(1f - (1f - sx) * k);
                 v.setScaleY(1f - (1f - sy) * k);
@@ -276,15 +327,17 @@ public final class Ui {
             });
             a.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator an) {
-                    if (v.getTag() == a) v.setTag(null);
+                    if (!isCurrent(v, generation)) return;
+                    trackedAnimators.remove(v);
                     resetTransform(v);
                 }
                 @Override public void onAnimationCancel(android.animation.Animator an) {
-                    if (v.getTag() == a) v.setTag(null);
+                    if (!isCurrent(v, generation)) return;
+                    trackedAnimators.remove(v);
                     resetTransform(v);
                 }
             });
-            v.setTag(a);
+            trackAnimator(v, a, generation);
             a.start();
         };
         switch (style) {
@@ -301,11 +354,26 @@ public final class Ui {
                 v.setScaleX(0.90f); v.setScaleY(0.90f); release.run(); break;
             case Logic.ANIM_BOUNCY:
                 v.setScaleX(1.05f); v.setScaleY(0.92f); release.run(); break;
-            default: // Smooth / Spring: quick compress
-                v.animate().scaleX(0.965f).scaleY(0.965f)
-                        .setDuration(Math.max(1, dur(c, 90)))
-                        .setInterpolator(effects())
-                        .withEndAction(release).start();
+            default: { // Smooth / Spring: quick compress, then release
+                ValueAnimator compress = ValueAnimator.ofFloat(1f, 0.965f);
+                compress.setDuration(Math.max(1, dur(c, 90)));
+                compress.setInterpolator(effects());
+                compress.addUpdateListener(an -> {
+                    if (!isCurrent(v, generation)) return;
+                    float k = (Float) an.getAnimatedValue();
+                    v.setScaleX(k); v.setScaleY(k);
+                });
+                compress.addListener(
+                        new android.animation.AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(
+                            android.animation.Animator an) {
+                        if (isCurrent(v, generation)) release.run();
+                    }
+                });
+                trackAnimator(v, compress, generation);
+                compress.start();
+                break;
+            }
         }
     }
     /** Ripple foreground clipped to the view's rounded background shape. */
@@ -403,17 +471,32 @@ public final class Ui {
      *  drift pauses off-screen / reduced-motion / battery saver. */
     public static final class BgView extends View {
         private float phase = 0f;
+        private boolean paused = false;
+        private boolean invalidateScheduled = false;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         public BgView(Context c) { super(c); }
+        /** Pause drift while an overlay covers this background (no dual
+         *  BgView animating); resuming restarts drift immediately. */
+        public void setPaused(boolean v) {
+            if (paused == v) return;
+            paused = v;
+            if (!v) { invalidateScheduled = false; invalidate(); }
+        }
+        @Override protected void onDetachedFromWindow() {
+            invalidateScheduled = false;
+            super.onDetachedFromWindow();
+        }
+        public boolean isPaused() { return paused; }
         @Override public boolean isOpaque() { return true; }
         @Override protected void onDraw(Canvas cv) {
+            invalidateScheduled = false;
             int w = getWidth(), h = getHeight();
             p.setAlpha(255); p.setColor(0xFFFFFFFF); p.setStyle(Paint.Style.FILL);
             // base: deep top -> darker bottom, slight diagonal
             p.setShader(new LinearGradient(0, 0, w * 0.55f, h, BG2, BG, Shader.TileMode.CLAMP));
             cv.drawRect(0, 0, w, h, p);
             p.setShader(null);
-            boolean still = !animOn(getContext())
+            boolean still = paused || !animOn(getContext())
                     || Logic.animDriftFactor(animStyle(getContext())) == 0f
                     || batterySaver;
             if (!still) {
@@ -446,8 +529,11 @@ public final class Ui {
                     Color.TRANSPARENT, BG, Shader.TileMode.CLAMP));
             cv.drawRect(0, h * 0.78f, w, h, p);
             p.setShader(null);
-            if (!still && isShown() && getWindowVisibility() == View.VISIBLE)
+            if (!still && isShown() && getWindowVisibility() == View.VISIBLE
+                    && !invalidateScheduled) {
+                invalidateScheduled = true;
                 postInvalidateDelayed(90);
+            }
         }
         private void glow(Canvas cv, float x, float y, float r, int color, int alpha) {
             int c = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
@@ -501,16 +587,18 @@ public final class Ui {
 
     /** Hero connect button: gradient disc, animated state ring, power glyph. */
     public static final class HeroView extends View {
-        public static final int OFF = 0, CONNECTING = 1, ON = 2, BLOCKED = 3, PAUSED = 4;
+        public static final int OFF = 0, CONNECTING = 1, ON = 2, BLOCKED = 3, PAUSED = 4, WARNING = 5;
         private int state = OFF;
         private float phase = 0f;
         private int shownColor = FAINT;   // morphs between state colours
         private ValueAnimator morph;
+        private boolean invalidateScheduled = false;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         public HeroView(Context c) { super(c); setClickable(true); }
         private int stateColor(int s) {
             return s == ON ? ACCENT : s == BLOCKED ? DANGER
+                    : s == WARNING ? DANGER
                     : s == CONNECTING ? AMBER : s == PAUSED ? AMBER : FAINT;
         }
         public void setState(int s) {
@@ -520,18 +608,37 @@ public final class Ui {
             if (morph != null) morph.cancel();
             final int from = shownColor, to = stateColor(s);
             if (!animOn(getContext())) { shownColor = to; invalidate(); return; }
-            morph = ValueAnimator.ofFloat(0f, 1f);
-            morph.setDuration(dur(getContext(), Logic.MOTION_PAGE_MS));
-            morph.setInterpolator(effectsInterp(getContext()));
-            morph.addUpdateListener(a -> {
-                shownColor = Logic.blendArgb(from, to, (Float) a.getAnimatedValue());
+            final ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            morph = a;
+            a.setDuration(dur(getContext(), Logic.MOTION_PAGE_MS));
+            a.setInterpolator(effectsInterp(getContext()));
+            a.addUpdateListener(an -> {
+                if (morph != a) return;
+                shownColor = Logic.blendArgb(from, to,
+                        (Float) an.getAnimatedValue());
                 invalidate();
             });
-            morph.start();
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(
+                        android.animation.Animator an) {
+                    if (morph == a) { morph = null; shownColor = to; }
+                }
+                @Override public void onAnimationCancel(
+                        android.animation.Animator an) {
+                    if (morph == a) morph = null;
+                }
+            });
+            a.start();
         }
         public int getState() { return state; }
 
+        @Override protected void onDetachedFromWindow() {
+            if (morph != null) { morph.cancel(); morph = null; }
+            invalidateScheduled = false;
+            super.onDetachedFromWindow();
+        }
         @Override protected void onDraw(Canvas cv) {
+            invalidateScheduled = false;
             float w = getWidth(), h = getHeight();
             float cx = w / 2f, cy = h / 2f;
             float ringR = Math.min(w, h) / 2f - dp(14);
@@ -570,7 +677,7 @@ public final class Ui {
                 cv.drawArc(arc, phase * 240f, 96, false, p);
                 p.setColor(ACCENT);
                 cv.drawArc(arc, phase * 240f + 180, 40, false, p);
-            } else if (state == BLOCKED) {
+            } else if (state == BLOCKED || state == WARNING) {
                 p.setColor(main);
                 for (int i = 0; i < 4; i++) cv.drawArc(arc, i * 90f + 10, 58, false, p);
             } else if (state == PAUSED) {
@@ -603,9 +710,12 @@ public final class Ui {
                 cv.drawRoundRect(new RectF(cx + gap, cy - bh / 2,
                         cx + gap + bw, cy + bh / 2), bw / 2, bw / 2, p);
             }
-            if (animOn(getContext()) && (state == ON || state == CONNECTING) && isShown()
-                    && getWindowVisibility() == View.VISIBLE)
+            if (animOn(getContext()) && (state == ON || state == CONNECTING || state == WARNING) && isShown()
+                    && getWindowVisibility() == View.VISIBLE
+                    && !invalidateScheduled) {
+                invalidateScheduled = true;
                 postInvalidateDelayed(50);
+            }
         }
         private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
     }
@@ -765,7 +875,13 @@ public final class Ui {
         public interface OnToggle { void onToggle(boolean on); }
         private boolean on;
         private float t;
+        private String label = "";
         private OnToggle listener;
+        private android.animation.ValueAnimator animator;
+        public void setLabel(String l) {
+            label = l == null ? "" : l;
+            setContentDescription(label + (on ? " on" : " off"));
+        }
         public ToggleView(Context c, boolean initial) {
             super(c); on = initial; t = on ? 1f : 0f; setClickable(true);
             setOnClickListener(v -> setOn(!on, true));
@@ -775,32 +891,60 @@ public final class Ui {
         public void setOn(boolean value, boolean notify) {
             if (on == value) { invalidate(); return; }
             on = value;
-            animate().cancel();
+            if (!label.isEmpty())
+                setContentDescription(label + (on ? " on" : " off"));
+            if (animator != null) animator.cancel();
+            if (!animOn(getContext())) { t = on ? 1f : 0f; invalidate();
+                if (notify && listener != null) listener.onToggle(on); return; }
             final float from = t, to = on ? 1f : 0f;
-            android.animation.ValueAnimator a =
+            final android.animation.ValueAnimator a =
                     android.animation.ValueAnimator.ofFloat(from, to);
+            animator = a;
             a.setDuration(dur(getContext(), Logic.MOTION_MICRO_MS));
             a.setInterpolator(effectsInterp(getContext()));
-            a.addUpdateListener(an -> { t = Math.max(0f, Math.min(1f, (Float) an.getAnimatedValue())); invalidate(); });
+            a.addUpdateListener(an -> {
+                if (animator != a) return;
+                t = Math.max(0f, Math.min(1f, (Float) an.getAnimatedValue()));
+                invalidate();
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(
+                        android.animation.Animator an) {
+                    if (animator == a) { animator = null; t = to; invalidate(); }
+                }
+                @Override public void onAnimationCancel(
+                        android.animation.Animator an) {
+                    if (animator == a) animator = null;
+                }
+            });
             a.start();
             if (notify && listener != null) listener.onToggle(on);
         }
+        @Override protected void onDetachedFromWindow() {
+            if (animator != null) { animator.cancel(); animator = null; }
+            t = on ? 1f : 0f;
+            super.onDetachedFromWindow();
+        }
         @Override protected void onMeasure(int w, int h) {
             float d = getResources().getDisplayMetrics().density;
-            setMeasuredDimension((int) (56 * d), (int) (32 * d));
+            // 48dp minimum touch target; visual track stays 32dp tall.
+            setMeasuredDimension((int) (56 * d), (int) (48 * d));
         }
         @Override protected void onDraw(Canvas cv) {
-            float w = getWidth(), h = getHeight();
+            float w = getWidth(), fullH = getHeight();
+            float d = getResources().getDisplayMetrics().density;
+            float h = Math.min(fullH, 32 * d);
+            float top = (fullH - h) / 2f;
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             int off = CARD2;
             int col = blend(off, ACCENT, t);
             p.setColor(col);
-            cv.drawRoundRect(new RectF(0, 0, w, h), h / 2f, h / 2f, p);
+            cv.drawRoundRect(new RectF(0, top, w, top + h), h / 2f, h / 2f, p);
             float r = h / 2f - h * 0.12f;
             float cx = h / 2f + t * (w - h);
             p.setColor(0xFFFFFFFF);
             p.setShadowLayer(h * 0.12f, 0, h * 0.05f, 0x55000000);
-            cv.drawCircle(cx, h / 2f, r, p);
+            cv.drawCircle(cx, top + h / 2f, r, p);
         }
         private static int blend(int a, int b, float t) {
             return Color.rgb(
@@ -815,35 +959,63 @@ public final class Ui {
         private long[] values = new long[0];
         private String[] labels = new String[0];
         private float grow = 1f;
+        private boolean inverted = false;
+        private ValueAnimator animator;
+        /** Ping graph: lower is better, so lower values get TALLER bars. */
+        public void setInverted(boolean v) { inverted = v; invalidate(); }
         public GraphView(Context c) { super(c); }
         public void setData(long[] v, String[] l) {
             boolean changed = !java.util.Arrays.equals(values, v);
             values = v; labels = l;
+            if (animator != null) { animator.cancel(); animator = null; }
             if (changed && animOn(getContext())) {
                 final int style = effectiveStyle(getContext());
-                ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+                final ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+                animator = a;
                 a.setDuration(dur(getContext(), Logic.MOTION_ENTER_MS));
                 a.addUpdateListener(an -> {
-                    grow = Logic.effectsCurve(style, (Float) an.getAnimatedValue());
+                    if (animator != a) return;
+                    grow = Logic.effectsCurve(style,
+                            (Float) an.getAnimatedValue());
                     invalidate();
+                });
+                a.addListener(new android.animation.AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(
+                            android.animation.Animator an) {
+                        if (animator == a) { animator = null; grow = 1f; }
+                    }
+                    @Override public void onAnimationCancel(
+                            android.animation.Animator an) {
+                        if (animator == a) animator = null;
+                    }
                 });
                 a.start();
             } else { grow = 1f; invalidate(); }
+        }
+        @Override protected void onDetachedFromWindow() {
+            if (animator != null) { animator.cancel(); animator = null; }
+            grow = 1f;
+            super.onDetachedFromWindow();
         }
         @Override protected void onDraw(Canvas cv) {
             if (values.length == 0) return;
             float w = getWidth(), h = getHeight();
             float d = getResources().getDisplayMetrics().density;
-            long max = 1;
-            for (long v : values) max = Math.max(max, v);
+            long max = 1, min = Long.MAX_VALUE;
+            for (long v : values) { max = Math.max(max, v); min = Math.min(min, v); }
+            if (min == Long.MAX_VALUE) min = 0;
             float slot = w / values.length;
             float barW = Math.min(slot * 0.52f, 34 * d);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
-            tp.setColor(MUTED); tp.setTextSize(11 * d); tp.setTextAlign(Paint.Align.CENTER);
+            tp.setColor(MUTED); tp.setTextSize(11 * d * fontScale); tp.setTextAlign(Paint.Align.CENTER);
             float base = h - 22 * d;
             for (int i = 0; i < values.length; i++) {
-                float bh = Math.max(4 * d, (base - 14 * d) * values[i] / (float) max) * grow;
+                float frac = inverted
+                        ? (max <= min ? 1f
+                            : 1f - (values[i] - min) / (float) (max - min) * 0.85f)
+                        : values[i] / (float) max;
+                float bh = Math.max(4 * d, (base - 14 * d) * frac) * grow;
                 float x = slot * i + (slot - barW) / 2f;
                 p.setShader(new LinearGradient(0, base - bh, 0, base,
                         ACCENT, ACCENT2, Shader.TileMode.CLAMP));

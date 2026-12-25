@@ -12,7 +12,7 @@ public final class Logic {
 
     /** Every state the user can be in. Disconnect/restore must exist in all
      *  of them except OFF, so the kill switch can never trap the user. */
-    public enum UiState { OFF, CONNECTED, RECONNECTING, BLOCKED, PAUSED }
+    public enum UiState { OFF, CONNECTED, RECONNECTING, BLOCKED, PAUSED, WARNING }
     public enum UiAction { CONNECT, RECONNECT, RESUME, PAUSE, DISCONNECT_RESTORE }
 
     public static List<UiAction> actionsFor(UiState s) {
@@ -23,6 +23,7 @@ public final class Logic {
                 a.add(UiAction.PAUSE); a.add(UiAction.DISCONNECT_RESTORE); break;
             case RECONNECTING:
             case BLOCKED:
+            case WARNING:
                 a.add(UiAction.RECONNECT); a.add(UiAction.DISCONNECT_RESTORE); break;
             case PAUSED:
                 a.add(UiAction.RESUME); a.add(UiAction.DISCONNECT_RESTORE); break;
@@ -52,6 +53,41 @@ public final class Logic {
         if (userExplicitlyDisarmed) return KillAction.UNBLOCK;
         if (killSwitchOn && !tunnelUp) return KillAction.BLOCK_TRAFFIC;
         return KillAction.NONE;
+    }
+
+    /** Shared explicit-off suppression: timed pause, trusted-Wi-Fi pause,
+     *  or Disconnect-restore (kill_suspended with no desired connection).
+     *  Automation (network callback, auto-mobile, always-on, Wi-Fi monitor,
+     *  boot, watchdog) must never fight any of these. */
+    public static boolean userSuppressed(long pauseUntilMs, long nowMs,
+            boolean trustedPause, boolean killSuspended, boolean desired) {
+        return pauseUntilMs > nowMs || trustedPause
+                || (killSuspended && !desired);
+    }
+    /** Kill switch armed and wanted, tunnel down, but traffic NOT actually
+     *  blackholed (and not merely connecting): fail-open WARNING state,
+     *  never silently shown as plain Off. */
+    public static boolean killFailOpen(boolean armed, boolean desired,
+            boolean revoked, boolean tunnelUp, boolean blackhole,
+            boolean suppressed, boolean connecting) {
+        return armed && (desired || revoked) && !tunnelUp && !blackhole
+                && !suppressed && !connecting;
+    }
+    /** Jittered backoff so many devices / repeated failures do not retry
+     *  in lockstep. fraction is a caller-supplied random in [0,1). */
+    public static long backoffMs(int attempt, double fraction) {
+        double f = Math.max(0.0, Math.min(0.999, fraction));
+        return backoffSeconds(attempt) * 1000L + (long) (f * 2000.0);
+    }
+    /** Proportional share of a session's bytes inside a time window
+     *  (day attribution for sessions spanning midnight). */
+    public static long sessionBytesInWindow(long bytes, long startMs,
+            long endMs, long winStartMs, long winEndMs) {
+        if (bytes <= 0 || endMs <= startMs) return 0;
+        long overlap = Math.min(endMs, winEndMs) - Math.max(startMs, winStartMs);
+        if (overlap <= 0) return 0;
+        if (overlap >= endMs - startMs) return bytes;
+        return Math.round(bytes * (double) overlap / (double) (endMs - startMs));
     }
 
     static boolean isSection(String line, String name) {
@@ -193,39 +229,100 @@ public final class Logic {
         return n.toLowerCase(Locale.ROOT).endsWith(".conf");
     }
     // Password-encrypted settings backup: PBKDF2 + AES-GCM, Base64 payload.
+    // v2 carries its iteration count (600k, OWASP 2023 for PBKDF2-HMAC-SHA256);
+    // v1 (120k, fixed) backups still decrypt.
+    public static final int BACKUP_PBKDF2_ITERATIONS = 600_000;
+    /** Backup size caps: settings backups are a few KB. A crafted or
+     *  corrupt multi-MB payload must fail fast, never OOM/hang the phone
+     *  in Base64 decode or PBKDF2. */
+    public static final int MAX_BACKUP_PLAIN_BYTES = 4 * 1024 * 1024;
+    public static final int MAX_BACKUP_PAYLOAD_CHARS = 8 * 1024 * 1024;
     public static String encryptBackup(String plain, String password) throws Exception {
+        if (plain == null) throw new IllegalArgumentException("empty backup");
+        if (password == null || password.isEmpty())
+            throw new IllegalArgumentException("backup password required");
+        if (plain.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                > MAX_BACKUP_PLAIN_BYTES)
+            throw new IllegalArgumentException("backup too large");
         byte[] salt = new byte[16], iv = new byte[12];
         java.security.SecureRandom rnd = new java.security.SecureRandom();
         rnd.nextBytes(salt); rnd.nextBytes(iv);
-        javax.crypto.SecretKey key = backupKey(password, salt);
-        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(javax.crypto.Cipher.ENCRYPT_MODE, key,
-                new javax.crypto.spec.GCMParameterSpec(128, iv));
-        byte[] ct = c.doFinal(plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        java.util.Base64.Encoder e = java.util.Base64.getEncoder();
-        return "AEGIS-ENC-1\n" + e.encodeToString(salt) + "\n"
-                + e.encodeToString(iv) + "\n" + e.encodeToString(ct);
+        byte[] plainBytes = plain.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try {
+            javax.crypto.SecretKey key = backupKey(password, salt,
+                    BACKUP_PBKDF2_ITERATIONS);
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, key,
+                    new javax.crypto.spec.GCMParameterSpec(128, iv));
+            byte[] ct = c.doFinal(plainBytes);
+            java.util.Base64.Encoder e = java.util.Base64.getEncoder();
+            return "AEGIS-ENC-2\n" + BACKUP_PBKDF2_ITERATIONS + "\n"
+                    + e.encodeToString(salt) + "\n"
+                    + e.encodeToString(iv) + "\n" + e.encodeToString(ct);
+        } finally { java.util.Arrays.fill(plainBytes, (byte) 0); }
     }
     public static String decryptBackup(String payload, String password) throws Exception {
+        if (payload == null) throw new IllegalArgumentException("empty backup");
+        if (password == null || password.isEmpty())
+            throw new IllegalArgumentException("backup password required");
+        if (payload.length() > MAX_BACKUP_PAYLOAD_CHARS)
+            throw new IllegalArgumentException("backup too large");
         String[] parts = payload.trim().split("\\R");
-        if (parts.length != 4 || !"AEGIS-ENC-1".equals(parts[0].trim()))
+        int iterations; String saltB64, ivB64, ctB64;
+        if (parts.length == 5 && "AEGIS-ENC-2".equals(parts[0].trim())) {
+            try { iterations = Integer.parseInt(parts[1].trim()); }
+            catch (Exception e) {
+                throw new IllegalArgumentException("bad backup parameters");
+            }
+            // Bound work factor: a crafted file must not hang the phone,
+            // and a weakened file must not silently downgrade security.
+            if (iterations < 100_000 || iterations > 2_000_000)
+                throw new IllegalArgumentException("bad backup parameters");
+            saltB64 = parts[2]; ivB64 = parts[3]; ctB64 = parts[4];
+        } else if (parts.length == 4 && "AEGIS-ENC-1".equals(parts[0].trim())) {
+            iterations = 120_000;
+            saltB64 = parts[1]; ivB64 = parts[2]; ctB64 = parts[3];
+        } else {
             throw new IllegalArgumentException("not an encrypted Aegis backup");
+        }
         java.util.Base64.Decoder d = java.util.Base64.getDecoder();
-        byte[] salt = d.decode(parts[1].trim()), iv = d.decode(parts[2].trim());
-        byte[] ct = d.decode(parts[3].trim());
-        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(javax.crypto.Cipher.DECRYPT_MODE, backupKey(password, salt),
-                new javax.crypto.spec.GCMParameterSpec(128, iv));
-        return new String(c.doFinal(ct), java.nio.charset.StandardCharsets.UTF_8);
+        byte[] salt = d.decode(saltB64.trim()), iv = d.decode(ivB64.trim());
+        byte[] ct = d.decode(ctB64.trim());
+        try {
+            if (salt.length < 16 || salt.length > 32 || iv.length != 12
+                    || ct.length < 16
+                    || ct.length > MAX_BACKUP_PLAIN_BYTES + 16)
+                throw new IllegalArgumentException("bad backup parameters");
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(javax.crypto.Cipher.DECRYPT_MODE,
+                    backupKey(password, salt, iterations),
+                    new javax.crypto.spec.GCMParameterSpec(128, iv));
+            byte[] plain = c.doFinal(ct);
+            try {
+                return new String(plain, java.nio.charset.StandardCharsets.UTF_8);
+            } finally { java.util.Arrays.fill(plain, (byte) 0); }
+        } finally {
+            java.util.Arrays.fill(salt, (byte) 0);
+            java.util.Arrays.fill(iv, (byte) 0);
+            java.util.Arrays.fill(ct, (byte) 0);
+        }
     }
-    private static javax.crypto.SecretKey backupKey(String password, byte[] salt)
-            throws Exception {
+    private static javax.crypto.SecretKey backupKey(String password, byte[] salt,
+            int iterations) throws Exception {
         javax.crypto.SecretKeyFactory f =
                 javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-        java.security.spec.KeySpec spec = new javax.crypto.spec.PBEKeySpec(
-                password.toCharArray(), salt, 120_000, 256);
-        return new javax.crypto.spec.SecretKeySpec(
-                f.generateSecret(spec).getEncoded(), "AES");
+        char[] pw = password == null ? new char[0] : password.toCharArray();
+        javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(
+                pw, salt, iterations, 256);
+        try {
+            byte[] encoded = f.generateSecret(spec).getEncoded();
+            try {
+                return new javax.crypto.spec.SecretKeySpec(encoded, "AES");
+            } finally { java.util.Arrays.fill(encoded, (byte) 0); }
+        } finally {
+            spec.clearPassword();
+            java.util.Arrays.fill(pw, '\0');
+        }
     }
 
     private static String join(List<String> items) {
@@ -313,7 +410,10 @@ public final class Logic {
             out = setConfigValueAllPeers(out, "PersistentKeepalive",
                     String.valueOf(keepalive));
         if (lanBypass) {
-            String v = LAN_BYPASS_ALLOWED_IPS + (blockIpv6 ? ", ::/0" : "");
+            // ::/0 stays tunnelled even when blockIpv6 is off: LAN bypass
+            // replaces AllowedIPs, so omitting it would leak all IPv6
+            // outside the tunnel instead of merely not blocking it.
+            String v = LAN_BYPASS_ALLOWED_IPS + ", ::/0";
             out = setConfigValueAllPeers(out, "AllowedIPs", v);
         } else if (blockIpv6) {
             out = appendIpv6ToAllPeers(out);
@@ -360,7 +460,17 @@ public final class Logic {
             if (inPeer && eq > 0 && t.substring(0, eq).trim().equalsIgnoreCase("AllowedIPs")) {
                 sawAllowed = true;
                 String v = t.substring(eq + 1).trim();
-                if (!v.contains("::/0")) raw = "AllowedIPs = " + v + ", ::/0";
+                // Comment-safe: "::/0" inside a # comment does not count,
+                // and the appended route must land before the comment.
+                String comment = "";
+                int hash = v.indexOf('#');
+                if (hash >= 0) { comment = " " + v.substring(hash); v = v.substring(0, hash).trim(); }
+                boolean hasV6 = false;
+                for (String tok : v.split(",")) {
+                    String x = tok.trim().toLowerCase(Locale.ROOT);
+                    if (x.equals("::/0") || x.equals("0::/0")) hasV6 = true;
+                }
+                if (!hasV6) raw = "AllowedIPs = " + v + ", ::/0" + comment;
             }
             out.add(raw);
         }
@@ -368,22 +478,256 @@ public final class Logic {
         return String.join("\n", out);
     }
 
+    /** True when every [Peer] section carries key (keepalive respect). */
+    public static boolean allPeersHave(String conf, String key) {
+        if (conf == null) return false;
+        boolean inPeer = false, anyPeer = false, has = false;
+        for (String raw : conf.split("\\R")) {
+            String t = raw.trim();
+            if (t.startsWith("[")) {
+                if (inPeer && !has) return false;
+                inPeer = isSection(t, "Peer");
+                if (inPeer) { anyPeer = true; has = false; }
+                continue;
+            }
+            int eq = t.indexOf('=');
+            if (inPeer && eq > 0
+                    && t.substring(0, eq).trim().equalsIgnoreCase(key)) has = true;
+        }
+        return anyPeer && has;
+    }
+
+    /** WireGuard key: base64 decoding to exactly 32 bytes. */
+    public static boolean validWireGuardKey(String v) {
+        if (v == null) return false;
+        String x = v.trim();
+        int hash = x.indexOf('#');
+        if (hash >= 0) x = x.substring(0, hash).trim();
+        if (x.length() != 44) return false;
+        try { return java.util.Base64.getDecoder().decode(x).length == 32; }
+        catch (Exception e) { return false; }
+    }
+
+    public static boolean validIpv4(String v) {
+        if (v == null) return false;
+        String[] o = v.trim().split("\\.", -1);
+        if (o.length != 4) return false;
+        for (String x : o) {
+            if (x.isEmpty() || x.length() > 3) return false;
+            if (x.length() > 1 && x.charAt(0) == '0') return false;
+            for (char c : x.toCharArray()) if (!Character.isDigit(c)) return false;
+            if (Integer.parseInt(x) > 255) return false;
+        }
+        return true;
+    }
+
+    /** Strict IPv6 literal (no DNS lookup, zone ids rejected). */
+    public static boolean validIpv6(String v) {
+        if (v == null) return false;
+        String x = v.trim();
+        if (!x.contains(":") || x.contains("%")) return false;
+        int dc = x.indexOf("::");
+        if (dc >= 0 && x.indexOf("::", dc + 2) >= 0) return false;
+        String[] sides = dc >= 0
+                ? new String[]{x.substring(0, dc), x.substring(dc + 2)}
+                : new String[]{x};
+        int groups = 0;
+        for (String side : sides) {
+            if (side.isEmpty()) continue;
+            for (String g : side.split(":", -1)) {
+                if (g.isEmpty()) return false;
+                if (g.contains(".")) { // embedded IPv4 tail counts as 2 groups
+                    if (!validIpv4(g)) return false;
+                    groups += 2;
+                } else {
+                    if (g.length() > 4) return false;
+                    for (char c : g.toCharArray())
+                        if (Character.digit(c, 16) < 0) return false;
+                    groups++;
+                }
+            }
+        }
+        return dc >= 0 ? groups <= 7 : groups == 8;
+    }
+
+    public static boolean validIpAddress(String v) {
+        return validIpv4(v) || validIpv6(v);
+    }
+
+    /** CIDR or bare IP (bare = host route). Prefix bounds per family. */
+    public static boolean validCidr(String v) {
+        if (v == null) return false;
+        String x = v.trim();
+        int slash = x.lastIndexOf('/');
+        if (slash < 0) return validIpAddress(x);
+        String ip = x.substring(0, slash).trim();
+        String pre = x.substring(slash + 1).trim();
+        if (!validIpAddress(ip) || pre.isEmpty() || pre.length() > 3) return false;
+        for (char c : pre.toCharArray()) if (!Character.isDigit(c)) return false;
+        int n = Integer.parseInt(pre);
+        return n >= 0 && n <= (ip.contains(":") ? 128 : 32);
+    }
+
+    public static boolean validHostname(String v) {
+        if (v == null) return false;
+        String x = v.trim();
+        if (x.endsWith(".")) x = x.substring(0, x.length() - 1);
+        if (x.isEmpty() || x.length() > 253) return false;
+        if (validIpAddress(x)) return true;
+        for (String label : x.split("\\.", -1)) {
+            if (label.isEmpty() || label.length() > 63
+                    || label.startsWith("-") || label.endsWith("-")) return false;
+            for (char c : label.toCharArray())
+                if (!Character.isLetterOrDigit(c) && c != '-' && c != '_')
+                    return false;
+        }
+        return true;
+    }
+
+    /** Endpoint port, or -1. Hostname endpoints need host:port;
+     *  IPv6 endpoints need [addr]:port. */
+    public static int endpointPort(String endpoint) {
+        if (endpoint == null) return -1;
+        String e = endpoint.trim();
+        int hash = e.indexOf('#');
+        if (hash >= 0) e = e.substring(0, hash).trim();
+        String port;
+        if (e.startsWith("[")) {
+            int close = e.indexOf(']');
+            if (close < 0 || close + 1 >= e.length() || e.charAt(close + 1) != ':')
+                return -1;
+            port = e.substring(close + 2);
+        } else {
+            int colon = e.lastIndexOf(':');
+            if (colon <= 0 || e.indexOf(':') != colon) return -1;
+            port = e.substring(colon + 1);
+        }
+        port = port.trim();
+        if (port.isEmpty() || port.length() > 5) return -1;
+        for (char c : port.toCharArray()) if (!Character.isDigit(c)) return -1;
+        int n = Integer.parseInt(port);
+        return (n >= 1 && n <= 65535) ? n : -1;
+    }
+
     /** Import validation beyond parser: a config with no endpoint/address
-     *  parses fine but can never connect (failover loop). Returns error or null. */
+     *  parses fine but can never connect (failover loop). EVERY peer is
+     *  validated (keys are base64 32-byte, Address/AllowedIPs are CIDRs,
+     *  Endpoint has a valid host and port, DNS entries are IPs).
+     *  Returns error or null. */
     public static String configProblem(String conf) {
-        if (conf == null) return "empty config";
+        if (conf == null || conf.trim().isEmpty()) return "empty config";
         String c = conf.replace("\uFEFF", "");
         if (!looksLikeWireGuardConfig(c)) return "not a WireGuard config";
-        String pk = sectionValue(c, "Interface", "PrivateKey");
-        if (pk == null || pk.length() < 40) return "missing/invalid PrivateKey in [Interface]";
-        String addr = sectionValue(c, "Interface", "Address");
-        if (addr == null || addr.isEmpty()) return "missing Address in [Interface]";
-        String pub = sectionValue(c, "Peer", "PublicKey");
-        if (pub == null || pub.length() < 40) return "missing/invalid PublicKey in [Peer]";
-        String ep = sectionValue(c, "Peer", "Endpoint");
-        if (ep == null || endpointHost(ep).isEmpty()) return "missing Endpoint in [Peer]";
-        String allowed = sectionValue(c, "Peer", "AllowedIPs");
-        if (allowed == null || allowed.isEmpty()) return "missing AllowedIPs in [Peer]";
+        // Collect sections in order: name -> key(lower) -> values
+        java.util.List<String[]> sections = new ArrayList<>(); // {name}
+        java.util.List<java.util.Map<String, java.util.List<String>>> bodies =
+                new ArrayList<>();
+        java.util.Map<String, java.util.List<String>> cur = null;
+        for (String raw : c.split("\\R")) {
+            String t = raw.trim();
+            if (t.isEmpty() || t.startsWith("#") || t.startsWith(";")) continue;
+            if (t.startsWith("[")) {
+                int close = t.indexOf(']');
+                String name = close > 1 ? t.substring(1, close).trim() : "";
+                sections.add(new String[]{name});
+                cur = new java.util.HashMap<>();
+                bodies.add(cur);
+                continue;
+            }
+            int eq = t.indexOf('=');
+            if (cur == null || eq <= 0) continue;
+            String k = t.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+            String v = t.substring(eq + 1).trim();
+            int hash = v.indexOf('#');
+            if (hash >= 0) v = v.substring(0, hash).trim();
+            cur.computeIfAbsent(k, kk -> new ArrayList<>()).add(v);
+        }
+        int interfaces = 0, peers = 0;
+        for (int i = 0; i < sections.size(); i++) {
+            String name = sections.get(i)[0];
+            java.util.Map<String, java.util.List<String>> b = bodies.get(i);
+            java.util.function.Function<String, java.util.List<String>> all =
+                    k -> b.containsKey(k) ? b.get(k)
+                            : java.util.Collections.emptyList();
+            java.util.function.Function<String, String> first =
+                    k -> all.apply(k).isEmpty() ? null : all.apply(k).get(0);
+            // Duplicate singleton keys are rejected, never first-wins:
+            // the WireGuard parser may take the LAST occurrence, so
+            // validating only the first let a second invalid/shadow
+            // PrivateKey/PublicKey/Endpoint/... slip through import
+            // and fail (or connect elsewhere) at connect time.
+            // List keys (Address/DNS/AllowedIPs) may repeat in
+            // wg-quick configs, so every occurrence is validated.
+            if (name.equalsIgnoreCase("Interface")) {
+                interfaces++;
+                if (interfaces > 1) return "duplicate [Interface] section";
+                for (String k : new String[]{"privatekey", "listenport",
+                        "fwmark", "mtu", "table", "saveconfig",
+                        "includedapplications", "excludedapplications"})
+                    if (all.apply(k).size() > 1)
+                        return "duplicate " + k + " in [Interface]";
+                if (!validWireGuardKey(first.apply("privatekey")))
+                    return "missing/invalid PrivateKey in [Interface] (must be a 32-byte base64 key)";
+                if (all.apply("address").isEmpty())
+                    return "missing Address in [Interface]";
+                for (String addr : all.apply("address")) {
+                    if (addr.isEmpty())
+                        return "missing Address in [Interface]";
+                    for (String a : addr.split(","))
+                        if (!validCidr(a))
+                            return "invalid Address in [Interface]: " + a.trim();
+                }
+                for (String dns : all.apply("dns"))
+                    if (!dns.isEmpty() && !validDnsList(dns))
+                        return "invalid DNS in [Interface] (IP addresses only)";
+                String mtu = first.apply("mtu");
+                if (mtu != null && !mtu.isEmpty()) {
+                    try {
+                        int m = Integer.parseInt(mtu.trim());
+                        if (m < 576 || m > 9000) return "invalid MTU in [Interface]";
+                    } catch (Exception e) { return "invalid MTU in [Interface]"; }
+                }
+            } else if (name.equalsIgnoreCase("Peer")) {
+                peers++;
+                String where = " in [Peer] " + peers;
+                for (String k : new String[]{"publickey", "presharedkey",
+                        "endpoint", "persistentkeepalive"})
+                    if (all.apply(k).size() > 1)
+                        return "duplicate " + k + where;
+                if (!validWireGuardKey(first.apply("publickey")))
+                    return "missing/invalid PublicKey" + where + " (must be a 32-byte base64 key)";
+                String psk = first.apply("presharedkey");
+                if (psk != null && !psk.isEmpty() && !validWireGuardKey(psk))
+                    return "invalid PresharedKey" + where;
+                String ep = first.apply("endpoint");
+                if (ep == null || ep.isEmpty()) return "missing Endpoint" + where;
+                if (endpointPort(ep) < 0)
+                    return "invalid Endpoint port" + where + " (need host:port, 1-65535)";
+                if (!validHostname(endpointHost(ep)))
+                    return "invalid Endpoint host" + where;
+                if (all.apply("allowedips").isEmpty())
+                    return "missing AllowedIPs" + where;
+                for (String allowed : all.apply("allowedips")) {
+                    if (allowed.isEmpty())
+                        return "missing AllowedIPs" + where;
+                    for (String a : allowed.split(","))
+                        if (!validCidr(a))
+                            return "invalid AllowedIPs" + where + ": " + a.trim();
+                }
+                String ka = first.apply("persistentkeepalive");
+                if (ka != null && !ka.isEmpty()) {
+                    try {
+                        int k = Integer.parseInt(ka.trim());
+                        if (k < 0 || k > 65535)
+                            return "invalid PersistentKeepalive" + where;
+                    } catch (Exception e) {
+                        return "invalid PersistentKeepalive" + where;
+                    }
+                }
+            }
+        }
+        if (interfaces == 0) return "missing [Interface]";
+        if (peers == 0) return "missing [Peer]";
         return null;
     }
 
@@ -407,11 +751,40 @@ public final class Logic {
 
     public static boolean validDnsList(String s){
         if(s==null||s.trim().isEmpty()) return false;
-        for(String part:s.split(",")){String v=part.trim();String[] o=v.split("\\.");
-            if(o.length!=4) return false;
-            for(String x:o){try{if(x.isEmpty()||x.length()>3||!x.equals(x.trim()))return false;int n=Integer.parseInt(x);if(n<0||n>255)return false;}
-            catch(Exception e){return false;}}}
+        for(String part:s.split(",")) if(!validIpAddress(part.trim())) return false;
         return true;
+    }
+    /** Private / loopback / link-local / CGNAT resolver: unreachable (or
+     *  leaking) when LAN bypass routes around it. Proper ranges only —
+     *  172.32.x.x is public, 100.64/10 and fd00::/8 are not. */
+    public static boolean isPrivateDnsAddress(String v) {
+        if (v == null) return false;
+        String x = v.trim().toLowerCase(Locale.ROOT);
+        if (validIpv4(x)) {
+            String[] o = x.split("\\.");
+            int a = Integer.parseInt(o[0]), b = Integer.parseInt(o[1]);
+            return a == 10 || a == 127 || a == 0
+                    || (a == 172 && b >= 16 && b <= 31)
+                    || (a == 192 && b == 168)
+                    || (a == 169 && b == 254)
+                    || (a == 100 && b >= 64 && b <= 127)
+                    || a >= 224;
+        }
+        if (validIpv6(x)) {
+            if (x.equals("::1") || x.equals("::")) return true;
+            // Expand first group for fe80::/10 and fc00::/7 checks.
+            String first = x.startsWith("::") ? "0" : x.split(":")[0];
+            int g;
+            try { g = Integer.parseInt(first, 16); } catch (Exception e) { return false; }
+            return (g & 0xFFC0) == 0xFE80 || (g & 0xFE00) == 0xFC00;
+        }
+        return false;
+    }
+    public static boolean dnsListHasPrivate(String s) {
+        if (s == null) return false;
+        for (String part : s.split(","))
+            if (isPrivateDnsAddress(part)) return true;
+        return false;
     }
     public static int compareVersions(String a,String b){
         String[] x=a.replaceFirst("^[vV]","").split("\\."),y=b.replaceFirst("^[vV]","").split("\\.");
@@ -522,31 +895,74 @@ public final class Logic {
         if (h.startsWith("[")) { int e = h.indexOf(']'); return e > 0 ? h.substring(1, e) : h; }
         int colon = h.lastIndexOf(':');
         if (colon > 0 && h.indexOf(':') == colon) h = h.substring(0, colon);
-        return h.trim();
+        h = h.trim();
+        if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        return h;
     }
 
     public static boolean isIpAddress(String host) {
-        if (host == null || host.isEmpty()) return false;
-        if (host.contains(":")) return true; // IPv6 literal
-        String[] parts = host.split("\\.");
-        if (parts.length != 4) return false;
-        for (String part : parts) {
-            if (part.isEmpty() || part.length() > 3) return false;
-            for (char c : part.toCharArray()) if (!Character.isDigit(c)) return false;
-        }
-        return true;
+        return validIpAddress(host == null ? null : host.trim());
     }
 
-    /** Duplicate identity: same endpoint + same peer public key. */
+    private static String sha256Hex(String v) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(v.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format(Locale.US, "%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    /** Duplicate identity: private-key hash + interface address + every
+     *  peer (normalised endpoint host — trailing dot/case removed — port,
+     *  public key, preshared-key hash). Two configs for the same device
+     *  identity collide even if renamed/reordered; different private keys
+     *  (different devices) never do. Raw keys are never in the identity. */
     public static String duplicateKey(String conf) {
-        String ep = sectionValue(conf, "Peer", "Endpoint");
-        String pk = sectionValue(conf, "Peer", "PublicKey");
-        if (ep == null || pk == null || ep.isEmpty() || pk.isEmpty()) return "";
-        String psk = sectionValue(conf, "Peer", "PresharedKey");
-        String host = endpointHost(ep).toLowerCase(Locale.ROOT);
-        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
-        return ep.trim().toLowerCase(Locale.ROOT) + "|" + pk.trim()
-                + "|" + (psk == null ? "" : psk.trim());
+        if (conf == null) return "";
+        String priv = sectionValue(conf, "Interface", "PrivateKey");
+        String addr = sectionValue(conf, "Interface", "Address");
+        if (priv == null || priv.isEmpty()) return "";
+        java.util.List<String> peerKeys = new ArrayList<>();
+        // Walk peers in order; sectionValue alone would only see peer 1.
+        boolean inPeer = false;
+        String ep = null, pk = null, psk = null;
+        java.util.List<String[]> peers = new ArrayList<>();
+        for (String raw : conf.split("\\R")) {
+            String t = raw.trim();
+            if (t.startsWith("[")) {
+                if (inPeer) peers.add(new String[]{ep, pk, psk});
+                inPeer = isSection(t, "Peer");
+                ep = pk = psk = null;
+                continue;
+            }
+            if (!inPeer) continue;
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            String k = t.substring(0, eq).trim();
+            String v = t.substring(eq + 1).trim();
+            int hash = v.indexOf('#');
+            if (hash >= 0) v = v.substring(0, hash).trim();
+            if (k.equalsIgnoreCase("Endpoint")) ep = v;
+            else if (k.equalsIgnoreCase("PublicKey")) pk = v;
+            else if (k.equalsIgnoreCase("PresharedKey")) psk = v;
+        }
+        if (inPeer) peers.add(new String[]{ep, pk, psk});
+        if (peers.isEmpty()) return "";
+        for (String[] peer : peers) {
+            if (peer[0] == null || peer[1] == null
+                    || peer[0].isEmpty() || peer[1].isEmpty()) return "";
+            String host = endpointHost(peer[0]).toLowerCase(Locale.ROOT);
+            peerKeys.add(host + ":" + endpointPort(peer[0]) + "|" + peer[1].trim()
+                    + "|" + (peer[2] == null || peer[2].isEmpty()
+                            ? "" : sha256Hex(peer[2].trim())));
+        }
+        java.util.Collections.sort(peerKeys);
+        String normAddr = addr == null ? ""
+                : addr.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+        return sha256Hex(priv.trim()) + "|" + normAddr + "|"
+                + String.join(";", peerKeys);
     }
     public static boolean isDuplicate(String confA, String confB) {
         String a = duplicateKey(confA), b = duplicateKey(confB);
@@ -946,6 +1362,9 @@ public final class Logic {
         return base.startsWith(deviceId) ? base : deviceId + " · " + base;
     }
 
+    // SSIDs are case-sensitive (802.11) and distinct networks can differ
+    // only by case, so matching stays EXACT after unquoting — deliberately
+    // not case-insensitive (audit item 24: documented, no behaviour change).
     public static boolean isTrustedSsid(String ssid, java.util.Collection<String> trusted) {
         if (ssid == null || trusted == null) return false;
         String s = ssid.replace("\"", "").trim();
@@ -1092,7 +1511,7 @@ public final class Logic {
         int any = -1;
         for (int i = 0; i < names.length; i++) {
             String n = names[i] == null ? "" : names[i].toLowerCase(Locale.ROOT);
-            if (!n.endsWith(".apk")) continue;
+            if (!isApkFileName(names[i])) continue;
             if (n.startsWith("aegisvpn")) return i;
             if (any < 0) any = i;
         }
@@ -1104,22 +1523,305 @@ public final class Logic {
         if (b < 1024 * 1024) return String.format(Locale.US, "%.0f KB", b / 1024.0);
         return String.format(Locale.US, "%.1f MB", b / 1048576.0);
     }
-    /** SHA-256 hex mentioned in release notes, or "" — used to verify the
-     *  downloaded APK before offering install. */
-    public static String extractSha256(String body) {
-        if (body == null) return "";
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?i)\\b[0-9a-f]{64}\\b").matcher(body);
-        return m.find() ? m.group().toLowerCase(Locale.ROOT) : "";
+    /** Update-network size caps. The GitHub release JSON is a few KB
+     *  and the APK is ~17 MB; anything past these bounds is hostile or
+     *  corrupt and must fail closed instead of filling disk/memory. */
+    public static final int MAX_UPDATE_JSON_BYTES = 1024 * 1024;
+    public static final long MAX_UPDATE_APK_BYTES = 128L * 1024 * 1024;
+    /** Declared update APK size is usable only inside the cap;
+     *  0/unknown/oversize never starts a download. */
+    public static boolean updateApkSizeOk(long sizeBytes) {
+        return sizeBytes > 0 && sizeBytes <= MAX_UPDATE_APK_BYTES;
+    }
+    /** Read a stream as UTF-8, refusing more than maxBytes. Throws
+     *  IOException the moment the cap is exceeded (never buffers an
+     *  unbounded body first). timeoutMs <= 0 means no overall deadline;
+     *  otherwise a slow-drip body that outlives it also throws. */
+    public static String readBoundedUtf8(java.io.InputStream in, int maxBytes)
+            throws java.io.IOException {
+        return readBoundedUtf8(in, maxBytes, 0);
+    }
+    public static String readBoundedUtf8(java.io.InputStream in, int maxBytes,
+                                         long timeoutMs)
+            throws java.io.IOException {
+        if (in == null) throw new java.io.IOException("no stream");
+        if (maxBytes <= 0) throw new IllegalArgumentException("bad cap");
+        long deadline = timeoutMs > 0
+                ? System.currentTimeMillis() + timeoutMs : Long.MAX_VALUE;
+        java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream(Math.min(maxBytes, 8192));
+        byte[] buf = new byte[8192];
+        int total = 0, n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes)
+                throw new java.io.IOException("body exceeds " + maxBytes + " bytes");
+            if (System.currentTimeMillis() > deadline)
+                throw new java.io.IOException("body read timed out");
+            out.write(buf, 0, n);
+        }
+        return new String(out.toByteArray(),
+                java.nio.charset.StandardCharsets.UTF_8);
+    }
+    /** Strict SHA-256 hex: exactly 64 hex chars, nothing around them.
+     *  A 64-char substring of a longer token is NOT a hash. */
+    public static boolean isSha256Hex(String s) {
+        if (s == null || s.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+    /** Strict hash equality: both sides must be exact 64-hex strings
+     *  (case-insensitive); substring/prefix matches never pass. */
+    public static boolean sha256Matches(String expected, String actual) {
+        if (!isSha256Hex(expected) || !isSha256Hex(actual)) return false;
+        int diff = 0;
+        for (int i = 0; i < 64; i++)
+            diff |= Character.toLowerCase(expected.charAt(i))
+                    ^ Character.toLowerCase(actual.charAt(i));
+        return diff == 0;
+    }
+    /** APK filename, case-insensitive extension ("AegisVPN.APK" is an
+     *  APK too), bare name only — no path separators, non-empty stem. */
+    public static boolean isApkFileName(String name) {
+        if (name == null) return false;
+        String n = name.trim();
+        if (n.length() <= 4 || n.contains("/") || n.contains("\\"))
+            return false;
+        return n.toLowerCase(Locale.ROOT).endsWith(".apk");
+    }
+    /** Update URLs: HTTPS on GitHub only, no userinfo. The download
+     *  URL comes from the GitHub API; anything else is not followed. */
+    public static boolean isAllowedUpdateUrl(String url) {
+        if (url == null) return false;
+        try {
+            java.net.URI u = new java.net.URI(url.trim());
+            if (!"https".equalsIgnoreCase(u.getScheme())
+                    || u.getUserInfo() != null) return false;
+            String host = u.getHost();
+            if (host == null) return false;
+            host = host.toLowerCase(Locale.ROOT);
+            return host.equals("github.com") || host.equals("api.github.com")
+                    || host.endsWith(".githubusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+    /** SHA-256 for ONE named APK asset, or "" when the release notes do
+     *  not carry a hash labelled for that exact filename. Accepted forms
+     *  (same line): "SHA-256 (AegisVPN-v1.9.7.apk): <hash>",
+     *  "AegisVPN-v1.9.7.apk SHA-256: <hash>", "<hash>  AegisVPN-v1.9.7.apk"
+     *  (sha256sum output). Strict (Round2): the filename must stand
+     *  alone (not a substring of a longer name like
+     *  "XAegisVPN-v1.9.7.apk.bak"), the hash must be an exact 64-hex
+     *  token (not a substring of a longer hex run), and a line naming
+     *  two different hashes is ambiguous and rejected. A bare/
+     *  unlabelled hash, or one tied to a different file, is NOT
+     *  accepted: the update download fails closed without a tied hash
+     *  (see UpdateChecker.download). */
+    public static String extractSha256(String body, String apkName) {
+        if (body == null || apkName == null || apkName.trim().isEmpty())
+            return "";
+        String file = apkName.trim();
+        java.util.regex.Pattern hashPat = java.util.regex.Pattern.compile(
+                "(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])");
+        for (String line : body.split("\\r?\\n")) {
+            if (line.length() > 8192 || !line.contains(file)) continue;
+            if (!filenameStandsAlone(line, file)) continue;
+            String lower = line.toLowerCase(Locale.ROOT);
+            boolean labelled = lower.contains("sha-256")
+                    || lower.contains("sha256");
+            java.util.regex.Matcher m = hashPat.matcher(line);
+            String found = null;
+            boolean ambiguous = false, sumForm = false;
+            while (m.find()) {
+                String h = m.group().toLowerCase(Locale.ROOT);
+                if (found == null) found = h;
+                else if (!found.equals(h)) ambiguous = true;
+                // sha256sum form: "<hash> [*]<file>" — filename right
+                // after the hash is itself the tie, no label needed.
+                String after = line.substring(m.end()).trim();
+                if (after.equals(file) || after.equals("*" + file))
+                    sumForm = true;
+            }
+            if (found == null || ambiguous) continue;
+            if (labelled || sumForm) return found;
+        }
+        return "";
+    }
+    /** True when file occurs in line bounded by non-filename chars
+     *  (space, quote, paren, '*'...), never glued inside a longer
+     *  filename on either side. */
+    private static boolean filenameStandsAlone(String line, String file) {
+        for (int i = line.indexOf(file); i >= 0;
+             i = line.indexOf(file, i + 1)) {
+            boolean beforeOk = i == 0 || !isFilenameChar(line.charAt(i - 1));
+            int end = i + file.length();
+            boolean afterOk = end == line.length()
+                    || !isFilenameChar(line.charAt(end));
+            if (beforeOk && afterOk) return true;
+        }
+        return false;
+    }
+    private static boolean isFilenameChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '_'
+                || c == '-' || c == '+';
+    }
+    /** Next daily background-check due time (wall ms). Preserves an
+     *  already-scheduled future due time so re-scheduling on every
+     *  launch/boot never pushes the check a day away; a missed due
+     *  time fires soon (1 min) instead of a day later; no/clock-skewed
+     *  stored value starts in 15 min. */
+    public static long nextUpdateAlarmDueMs(long storedDueMs, long nowMs) {
+        long day = 24L * 3600_000L;
+        if (storedDueMs > nowMs && storedDueMs - nowMs <= day + 15 * 60_000L)
+            return storedDueMs;
+        if (storedDueMs > 0 && storedDueMs <= nowMs) return nowMs + 60_000L;
+        return nowMs + 15 * 60_000L;
+    }
+    public static final int LAUNCH_UPDATE_NONE = 0,
+            LAUNCH_UPDATE_SHOW_CACHE = 1, LAUNCH_UPDATE_FETCH = 2;
+    /** Launch update evaluation. The 6 h throttle is by when the big
+     *  box was last SHOWN for that version, not by when a check last
+     *  fetched: a background/manual fetch must not suppress the launch
+     *  box, so a cached newer release is evaluated (and shown) on
+     *  launch with no network. Fetch only when a check is due and no
+     *  cached box is waiting; after a fetch failure the caller falls
+     *  back to the cache decision. Notification taps always fetch. */
+    public static int launchUpdateAction(String current, String cachedTag,
+            String skippedTag, String boxShownTag, long boxShownMs,
+            long lastCheckMs, long nowMs, boolean fromNotification) {
+        if (fromNotification) return LAUNCH_UPDATE_FETCH;
+        boolean cacheNewer = cachedTag != null && !cachedTag.trim().isEmpty()
+                && compareVersions(cachedTag, current) > 0
+                && !cachedTag.equals(skippedTag);
+        boolean boxRecent = cacheNewer
+                && boxRecentlyShown(cachedTag, boxShownTag, boxShownMs, nowMs);
+        if (cacheNewer && !boxRecent) return LAUNCH_UPDATE_SHOW_CACHE;
+        if (updateCheckDue(lastCheckMs, nowMs)) return LAUNCH_UPDATE_FETCH;
+        return LAUNCH_UPDATE_NONE;
+    }
+    /** Big box already shown for this tag within the 6 h throttle. */
+    public static boolean boxRecentlyShown(String tag, String boxShownTag,
+            long boxShownMs, long nowMs) {
+        return tag != null && tag.equals(boxShownTag) && boxShownMs > 0
+                && nowMs - boxShownMs < 6L * 3600_000L;
+    }
+    public static final int PART_FRESH = 0, PART_RESUME = 1,
+            PART_VERIFY_COMPLETE = 2;
+    /** What to do with a .part file. Identity (tag/url/etag/size) must
+     *  match the release being downloaded or the part is discarded —
+     *  never splice bytes from a different/re-published asset. A
+     *  complete part is verified and renamed, not thrown away. */
+    public static int partAction(long partBytes, long totalBytes,
+                                 boolean identityMatches) {
+        if (partBytes <= 0 || !identityMatches) return PART_FRESH;
+        if (totalBytes > 0 && partBytes == totalBytes)
+            return PART_VERIFY_COMPLETE;
+        if (totalBytes > 0 && partBytes > totalBytes) return PART_FRESH;
+        return PART_RESUME;
+    }
+    public static boolean partIdentityMatches(String storedTag,
+            String storedUrl, String storedEtag, long storedSize,
+            String tag, String url, String etag, long size) {
+        if (storedTag == null || storedUrl == null) return false;
+        if (!storedTag.equals(tag == null ? "" : tag)) return false;
+        if (!storedUrl.equals(url == null ? "" : url)) return false;
+        if (storedSize != size) return false;
+        // ETag only binds when both sides know one (first response may
+        // not have carried one yet).
+        String a = storedEtag == null ? "" : storedEtag;
+        String b = etag == null ? "" : etag;
+        return a.isEmpty() || b.isEmpty() || a.equals(b);
+    }
+    /** Validate a 206 Content-Range ("bytes start-end/total") against
+     *  the requested resume offset and known total (0 = unknown). */
+    public static boolean contentRangeOk(String header, long offset,
+                                         long totalBytes) {
+        if (header == null) return false;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "(?i)bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)")
+                .matcher(header.trim());
+        if (!m.matches()) return false;
+        try {
+            long start = Long.parseLong(m.group(1));
+            long end = Long.parseLong(m.group(2));
+            if (start != offset || end < start) return false;
+            if (!"*".equals(m.group(3))) {
+                long total = Long.parseLong(m.group(3));
+                if (end >= total) return false;
+                if (totalBytes > 0 && total != totalBytes) return false;
+            }
+            return true;
+        } catch (NumberFormatException e) { return false; }
+    }
+    /** Restore the pre-update tab ONLY when the running version is the
+     *  pending update's target and genuinely newer than the version
+     *  that saved it (install actually happened), and it is not stale.
+     *  A cancelled install must not hijack a later cold launch. */
+    public static boolean shouldRestoreTab(String pendingFrom,
+            String pendingTo, String current, long pendingMs, long nowMs) {
+        if (pendingFrom == null || pendingTo == null || current == null)
+            return false;
+        if (pendingMs <= 0 || nowMs - pendingMs > 7L * 24 * 3600_000L)
+            return false;
+        return compareVersions(pendingTo, current) == 0
+                && compareVersions(pendingFrom, current) < 0;
+    }
+    /** Per-install intent token match (guards exported-activity extras
+     *  like connect/show_update against other apps). Empty never matches. */
+    public static boolean tokenMatches(String stored, String provided) {
+        if (stored == null || provided == null
+                || stored.isEmpty() || provided.isEmpty()) return false;
+        int diff = stored.length() ^ provided.length();
+        for (int i = 0; i < Math.min(stored.length(), provided.length()); i++)
+            diff |= stored.charAt(i) ^ provided.charAt(i);
+        return diff == 0;
+    }
+    /** Shortcut XML extras arrive as the String "true", dynamic-shortcut
+     *  and notification extras as Boolean — accept both shapes. */
+    public static boolean intentExtraTrue(Object value) {
+        return Boolean.TRUE.equals(value)
+                || (value instanceof String
+                    && "true".equalsIgnoreCase(((String) value).trim()));
+    }
+    /** Notifications blocked: runtime permission denied (API 33+) or
+     *  notifications switched off for the app in system settings. */
+    public static boolean notificationsBlocked(int sdkInt,
+            boolean permissionGranted, boolean notificationsEnabled) {
+        if (sdkInt >= 33 && !permissionGranted) return true;
+        return sdkInt >= 24 && !notificationsEnabled;
     }
     /** Auto launch check throttle: at most every 6 hours. */
     public static boolean updateCheckDue(long lastCheckMs, long nowMs) {
         return lastCheckMs <= 0 || nowMs - lastCheckMs >= 6L * 3600_000L;
     }
-    /** Sanitise a log line: strip IPs and key-like long tokens. */
+    /** Sanitise a log line: strip IPv4, IPv6, hostnames and key-like
+     *  long tokens. Profile/server hostnames never reach the log file. */
     public static String redactLog(String s) {
         if (s == null) return "";
-        String out = s.replaceAll("\\b\\d{1,3}(\\.\\d{1,3}){3}\\b", "[ip]");
+        String out = s;
+        // IPv6: bracketed, compressed (::), and full forms. Require a hex
+        // letter or :: so plain times (12:34:56) survive.
+        out = out.replaceAll("\\[[0-9a-fA-F:]+\\]", "[ip]");
+        out = out.replaceAll(
+                "(?i)\\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*\\b",
+                "[ip]");
+        out = out.replaceAll(
+                "(?i)(?=\\b[0-9a-f:]*[a-f][0-9a-f:]*\\b)\\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\\b",
+                "[ip]");
+        out = out.replaceAll("::1\\b|::\\b", "[ip]");
+        out = out.replaceAll("\\b\\d{1,3}(\\.\\d{1,3}){3}\\b", "[ip]");
+        // Hostnames: label(.label)+ with a letter TLD (versions like
+        // 1.9.6 and decimals survive; sg-free-01.protonvpn.net does not).
+        out = out.replaceAll(
+                "(?i)\\b[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)*\\.[a-z]{2,}\\b",
+                "[host]");
         out = out.replaceAll("[A-Za-z0-9+/=_-]{32,}", "[redacted]");
         return out;
     }
@@ -1145,7 +1847,11 @@ public final class Logic {
     /** Label for an IP result by VPN state. Direct IP while off/paused
      *  is expected, never a "leak". */
     public static String ipStateLabel(UiState s, boolean hasIp) {
-        if (!hasIp) return s == UiState.BLOCKED
+        if (!hasIp) return s == UiState.WARNING
+                ? "Kill Switch warning — VPN is down and traffic is NOT "
+                  + "blocked, so this check cannot prove protection. "
+                  + "Reconnect, or Disconnect — restore internet."
+                : s == UiState.BLOCKED
                 ? "Blocked — Kill Switch is stopping all internet, so no IP "
                   + "can be seen. That is the protection working. Tap "
                   + "Reconnect, or Disconnect — restore internet, then retry."
@@ -1155,22 +1861,64 @@ public final class Logic {
             case CONNECTED: return "VPN connected — this is the VPN server IP, not yours.";
             case RECONNECTING: return "VPN reconnecting — treat this IP as unprotected until Connected.";
             case PAUSED: return "VPN paused — this is your real/direct IP.";
+            case WARNING: return "Kill Switch warning — VPN down and NOT blocked; treat this IP as unprotected and reconnect now.";
             case BLOCKED: return "VPN blocked — internet should not work; if an IP shows, reconnect or disconnect-restore now.";
             default: return "VPN off — this is your real/direct IP.";
         }
     }
+    /** Minimal JSON field reader with full string-escape handling
+     *  (\\", \\, \\/, \\n, \\t, \\uXXXX) and numeric/boolean values.
+     *  The old version stopped at the first quote, mangling org names. */
     public static String jsonField(String json, String key) {
-        if (json == null) return "";
+        if (json == null || key == null) return "";
         String pat = "\"" + key + "\"";
-        int i = json.indexOf(pat);
-        if (i < 0) return "";
-        int colon = json.indexOf(':', i + pat.length());
-        if (colon < 0) return "";
-        String rest = json.substring(colon + 1).trim();
-        if (!rest.startsWith("\"")) return "";
-        int q1 = json.indexOf('"', colon);
-        int q2 = json.indexOf('"', q1 + 1);
-        return (q1 < 0 || q2 < 0) ? "" : json.substring(q1 + 1, q2);
+        int from = 0;
+        while (true) {
+            int i = json.indexOf(pat, from);
+            if (i < 0) return "";
+            int colon = i + pat.length();
+            while (colon < json.length()
+                    && Character.isWhitespace(json.charAt(colon))) colon++;
+            if (colon >= json.length() || json.charAt(colon) != ':') {
+                from = i + pat.length(); continue;
+            }
+            int v = colon + 1;
+            while (v < json.length() && Character.isWhitespace(json.charAt(v))) v++;
+            if (v >= json.length()) return "";
+            if (json.charAt(v) != '"') {
+                int end = v;
+                while (end < json.length()
+                        && ",}] \t\r\n".indexOf(json.charAt(end)) < 0) end++;
+                String tok = json.substring(v, end);
+                return "null".equals(tok) ? "" : tok;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int j = v + 1; j < json.length(); j++) {
+                char c = json.charAt(j);
+                if (c == '"') return sb.toString();
+                if (c == '\\' && j + 1 < json.length()) {
+                    char e = json.charAt(++j);
+                    switch (e) {
+                        case 'n': sb.append('\n'); break;
+                        case 't': sb.append('\t'); break;
+                        case 'r': sb.append('\r'); break;
+                        case 'b': sb.append('\b'); break;
+                        case 'f': sb.append('\f'); break;
+                        case 'u':
+                            if (j + 4 < json.length()) {
+                                try {
+                                    sb.append((char) Integer.parseInt(
+                                            json.substring(j + 1, j + 5), 16));
+                                    j += 4;
+                                } catch (Exception ex) { sb.append('u'); }
+                            } else sb.append('u');
+                            break;
+                        default: sb.append(e); break; // \" \\ \/
+                    }
+                } else sb.append(c);
+            }
+            return sb.toString(); // unterminated: return what we have
+        }
     }
     /** Parse one IP endpoint response. Returns {ip,country,city,org}. */
     public static String[] parseIpInfo(String source, String json) {
@@ -1191,6 +1939,7 @@ public final class Logic {
         } else if ("ipify".equals(source)) {
             ip = jsonField(json, "ip");
         }
+        if (!validIpAddress(ip)) ip = ""; // garbage IP = failed source, try next
         return new String[]{ip, country, city, org};
     }
     // ---- v1.9.5 seamless update + migration (pure, tested) ----
@@ -1237,7 +1986,17 @@ public final class Logic {
                 glass < 0 ? -1 : Math.max(60, Math.min(255, glass))};
     }
     public static final String CHANGELOG =
-            "v1.9.6 — Dedicated Animation screen (all 12 styles, live "
+            "v1.9.7 — Update and misc hardening: update downloads are "
+            + "size-capped, time-bounded, HTTPS/GitHub-only and can "
+            + "never race each other or splice a wrong file; the "
+            + "SHA-256 must match exactly; a downloaded update is "
+            + "remembered across app restarts so the installer still "
+            + "opens without downloading again (including .APK "
+            + "names). Strong haptics fixed, dark-mode/font-size "
+            + "changes no longer kick you out of the app, guide "
+            + "video pauses for calls and only keeps the screen on "
+            + "while playing.\n\n"
+            + "v1.9.6 — Dedicated Animation screen (all 12 styles, live "
             + "preview, speed, stagger, drift, press, haptics, reset, "
             + "custom duration/overshoot/stagger-delay/direction) and "
             + "Appearance screen (theme, UI style, accent, custom "

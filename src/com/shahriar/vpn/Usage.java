@@ -77,8 +77,13 @@ public final class Usage {
             labelsOut[i] = df.format(new Date(dayStart));
         }
         for (Session s : sessions()) {
-            int idx = 6 - (int) ((today - startOfDay(s.startMs)) / 86400000L);
-            if (idx >= 0 && idx < 7) days[idx] += s.rx + s.tx;
+            // Proportional attribution: a session spanning midnight is
+            // split across days instead of dumping everything on day 1.
+            for (int i = 0; i < 7; i++) {
+                long dayStart = today - (6 - i) * 86400000L;
+                days[i] += Logic.sessionBytesInWindow(s.rx + s.tx,
+                        s.startMs, s.endMs, dayStart, dayStart + 86400000L);
+            }
         }
         return days;
     }
@@ -96,7 +101,8 @@ public final class Usage {
         long today = startOfDay(System.currentTimeMillis());
         long t = 0;
         for (Session s : sessions())
-            if (s.startMs >= today) t += s.rx + s.tx;
+            t += Logic.sessionBytesInWindow(s.rx + s.tx, s.startMs, s.endMs,
+                    today, today + 86400000L);
         return t;
     }
     public long totalBytes() {

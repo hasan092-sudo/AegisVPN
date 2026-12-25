@@ -31,6 +31,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.CheckBox;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.ScrollView;
@@ -47,10 +48,8 @@ import com.google.zxing.qrcode.QRCodeWriter;
 import com.wireguard.android.backend.Statistics;
 import com.wireguard.config.Config;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -73,8 +72,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.6";
-    private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
+    public static final String VERSION = "1.9.7";
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
 
@@ -137,10 +135,83 @@ public final class MainActivity extends Activity {
                 Thread t = new Thread(r, "vpn-stats"); t.setDaemon(true); return t;
             });
     private boolean lockPending = false;
+    private boolean lockPromptInFlight = false;
     private int pendingTab = -1, pendingScroll = 0;
     private boolean suppressSplash = false;
     private Uri qrCamUri;
+    private java.io.File qrCamFile;
     private boolean pendingConnect = false;
+    // App-lock opaque overlay: content is never visible before credential.
+    private View lockOverlay;
+    private long pausedAtMs = 0;
+    private boolean suppressLockOnce = false;
+    private String pendingIntentTab = null;
+    private boolean pendingShowUpdate = false;
+    private boolean pendingKillTest = false;
+    // Launch prompts (onboarding / What's New / update box) deferred
+    // behind the app lock, run once after unlock.
+    private boolean deferredLaunchPrompts = false;
+    private boolean pendingWhatsNew = false;
+    private boolean whatsNewQueuedOrShowing = false;
+    // Downloaded update waiting on install permission / unlock.
+    private java.io.File pendingInstallFile = null;
+    private UpdateChecker.Release pendingInstallRelease = null;
+    private boolean awaitingInstallPerm = false;
+    private int downloadGeneration = 0;
+    private AlertDialog updateDialog = null;
+    private AlertDialog whatsNewDialog = null;
+    private AlertDialog onboardingDialog = null;
+    // VPN consent purpose: result must do ONLY what the user asked for.
+    private static final int VPN_NONE = 0, VPN_CONNECT = 1, VPN_KILL = 2, VPN_TEST = 3;
+    private int vpnPurpose = VPN_NONE;
+    private String pendingProfileId = null;
+    // Home/settings dynamic refs refreshed in place
+    private TextView homeKillChip, sessionSectionTitle, pauseBtn, dnsBtn, customDnsBtn, dnsEffective;
+    private ScrollView pageScrollView;
+    private final int[] tabScroll = new int[4];
+    private final List<String> visibleProfileIds = new ArrayList<>();
+    private final Map<String, List<TextView>> pingViewLists = new HashMap<>();
+    // Async guards + stored results (survive tab rebuilds)
+    private boolean fastestInFlight = false, pingInFlight = false;
+    private boolean ipInFlight = false, ksInFlight = false, leakInFlight = false,
+            speedInFlight = false, reportInFlight = false;
+    private int ipGen = 0, ksGen = 0, leakGen = 0, speedGen = 0;
+    private String storedIpValue = null, storedIpSub = null;
+    private String storedKs = "", storedLeak = "", storedSpeed = "";
+    private int storedKsColor = 0;
+    private int zipTruncated = 0;
+    private int importDropped = 0;
+    private boolean previewCollapsedAnim = false;
+    private boolean previewCollapsedAppear = false;
+    // App-lock gate: EVERY dialog is tracked so locking dismisses any
+    // open one (QR/private-key, import, delete, backup...), and async
+    // completions queue behind the lock instead of showing over it.
+    private final java.util.Set<AlertDialog> openDialogs =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private final List<Runnable> deferredUnlockActions = new ArrayList<>();
+    private boolean dialogClosedByLock = false;
+    private boolean buildingShell = false;
+    private static final int MAX_IMPORT_CHARS = 262144;
+    private static final int MAX_IMPORT_FILES = 50;
+    /** Run now if unlocked, else once after the next successful unlock. */
+    private void runWhenUnlocked(Runnable r) {
+        if (r == null) return;
+        if (!lockPending) { r.run(); return; }
+        if (deferredUnlockActions.size() < 24) deferredUnlockActions.add(r);
+    }
+    /** Async completion: post to UI, but queue behind app lock. */
+    private void postUnlocked(Runnable r) {
+        ui.post(() -> runWhenUnlocked(r));
+    }
+    private void drainDeferredUnlockActions() {
+        if (lockPending || deferredUnlockActions.isEmpty()) return;
+        List<Runnable> run = new ArrayList<>(deferredUnlockActions);
+        deferredUnlockActions.clear();
+        for (Runnable r : run) {
+            if (lockPending) { deferredUnlockActions.add(r); continue; }
+            try { r.run(); } catch (Throwable ignored) { }
+        }
+    }
 
     @Override protected void onCreate(Bundle saved) {
         Ui.init(this);
@@ -164,101 +235,355 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
-            if (changed) ui.post(this::refresh);
+            if (changed) ui.post(() -> { if (!lockPending) refresh(); });
         });
-        ctl.setListener(() -> ui.post(() -> { connecting = false; refresh(); }));
+        ctl.setListener(() -> ui.post(() -> { connecting = false;
+                if (!lockPending) refresh(); }));
         WifiMonitorService.sync(this);
-        buildShell();
-        UpdateChecker.schedule(this);
         lockPending = prefs.getBoolean("app_lock", false);
+        buildShell();
+        publishDynamicShortcuts();
+        UpdateChecker.schedule(this);
         handleIntent(getIntent());
         if (settings.screenshotProtect())
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         refresh();
         startPolling();
         maybeAppLock();
-        if (!prefs.getBoolean("onboarded", false) && !lockPending)
+        if (lockPending) deferredLaunchPrompts = true;
+        else runLaunchPrompts();
+    }
+
+    /** Onboarding (fresh install) or What's New + launch update check
+     *  (returning user). Deferred behind the app lock and run after
+     *  unlock, so a locked launch never loses them. */
+    private void runLaunchPrompts() {
+        if (lockPending) { deferredLaunchPrompts = true; return; }
+        deferredLaunchPrompts = false;
+        if (!prefs.getBoolean("onboarded", false)) {
             ui.postDelayed(this::showOnboarding, 1200);
-        else if (!lockPending) {
-            // Just updated: reopened as new — What's New once, same tab
-            // (restore_tab already applied in buildShell), data kept.
-            String lastSeen = prefs.getString("last_seen_version", "");
-            boolean whatsNew = Logic.showWhatsNew(lastSeen, VERSION,
-                    prefs.getBoolean("onboarded", false));
+            return;
+        }
+        // Just updated: reopened as new — What's New once, same tab
+        // (restore_tab already applied in buildShell), data kept.
+        String lastSeen = prefs.getString("last_seen_version", "");
+        boolean whatsNew = Logic.showWhatsNew(lastSeen, VERSION, true);
+        // last_seen_version is written only when What's New is actually
+        // shown (showWhatsNew onShow), never before: a kill/lock between
+        // here and the delayed show must not lose it forever.
+        if (!whatsNew) {
             prefs.edit().putString("last_seen_version", VERSION).apply();
             UpdateChecker.clearPendingState(this);
-            if (whatsNew) ui.postDelayed(this::showWhatsNew, 900);
-            else ui.postDelayed(() -> maybeAutoUpdateCheck(false), 1600);
         }
+        if (whatsNew) {
+            whatsNewQueuedOrShowing = true;
+            ui.postDelayed(this::showWhatsNew, 900);
+        } else if (pendingShowUpdate) {
+            consumePendingShowUpdate();
+        } else {
+            ui.postDelayed(() -> maybeAutoUpdateCheck(false), 1600);
+        }
+    }
+    private void consumePendingShowUpdate() {
+        if (!pendingShowUpdate || lockPending || whatsNewQueuedOrShowing)
+            return;
+        pendingShowUpdate = false;
+        ui.postDelayed(() -> maybeAutoUpdateCheck(true), 600);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        int tmo = settings.appLockTimeoutMin();
-        if (prefs.getBoolean("app_lock", false)
-                && (tmo == 0 || lastUnlockMs == 0
-                    || System.currentTimeMillis() - lastUnlockMs > tmo * 60000L))
-            lockPending = true;
+        if (prefs.getBoolean("app_lock", false) && lockDue()) lockPending = true;
         handleIntent(intent);
-        if (lockPending) maybeAppLock();
+        if (lockPending) { showLockOverlay(); maybeAppLock(); }
+    }
+    /** Lock is due when timeout elapsed since leaving (0 = every return,
+     *  except the return from the credential prompt itself). */
+    private boolean lockDue() {
+        if (suppressLockOnce) return false;
+        int tmo = settings.appLockTimeoutMin();
+        if (pausedAtMs == 0) return lastUnlockMs == 0;
+        return tmo == 0
+                || System.currentTimeMillis() - pausedAtMs > tmo * 60000L;
     }
 
+    private static boolean extraTrue(Intent intent, String key) {
+        return intent != null && intent.getExtras() != null
+                && Logic.intentExtraTrue(intent.getExtras().get(key));
+    }
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         String t = intent.getStringExtra("tab");
+        // MainActivity is exported (launcher): EVERY extra (tab,
+        // kill_test, connect, show_update) is honoured ONLY with our
+        // per-install token (notification / dynamic shortcut). An
+        // untrusted app must not steer the UI to Servers/Tools/Settings
+        // or queue navigation behind the app lock.
+        boolean trusted = UpdateChecker.tokenOk(this, intent);
+        if (!trusted) t = null;
+        boolean showUpdate = trusted && extraTrue(intent, "show_update");
+        boolean connect = trusted && extraTrue(intent, "connect");
+        boolean killTest = trusted && extraTrue(intent, "kill_test");
+        if (lockPending) {
+            // Nothing navigates/connects behind the lock screen.
+            if (t != null) pendingIntentTab = t;
+            if (showUpdate) pendingShowUpdate = true;
+            if (connect) pendingConnect = true;
+            if (killTest) pendingKillTest = true;
+            return;
+        }
+        applyIntentTab(t);
+        if (killTest) applyKillTest();
+        if (showUpdate) {
+            pendingShowUpdate = true;
+            // What's New (queued at launch) goes first; its dismiss
+            // consumes this. Otherwise this consumes it directly.
+            ui.postDelayed(this::consumePendingShowUpdate, 1000);
+        }
+        if (connect) ui.postDelayed(this::onConnectTap, 400);
+    }
+    /** Kill Switch Test shortcut: land on Tools at the test itself. */
+    private void applyKillTest() {
+        selectTab(2);
+        if (pageScrollView != null)
+            pageScrollView.post(() -> pageScrollView.scrollTo(0, 0));
+        toast("Kill Switch Test \u2014 start with Step 1");
+    }
+    /** Dynamic Connect shortcut: a real boolean extra + token. (Static
+     *  shortcut XML extras are always Strings, so a static
+     *  connect="true" never satisfied getBooleanExtra \u2014 and could not
+     *  carry the token anyway. Servers/Kill-test stay static.) */
+    private void publishDynamicShortcuts() {
+        try {
+            android.content.pm.ShortcutManager sm =
+                    getSystemService(android.content.pm.ShortcutManager.class);
+            if (sm == null) return;
+            String token = UpdateChecker.intentToken(this);
+            List<android.content.pm.ShortcutInfo> shortcuts = new ArrayList<>();
+            shortcuts.add(shortcut(sm, "connect",
+                    R.string.sc_connect_short, R.string.sc_connect_long,
+                    new Intent(this, MainActivity.class)
+                            .setAction(Intent.ACTION_VIEW)
+                            .putExtra("connect", true)
+                            .putExtra(UpdateChecker.EXTRA_TOKEN, token)));
+            shortcuts.add(shortcut(sm, "servers_dyn",
+                    R.string.sc_servers_short, R.string.sc_servers_long,
+                    new Intent(this, MainActivity.class)
+                            .setAction(Intent.ACTION_VIEW)
+                            .putExtra("tab", "profiles")
+                            .putExtra(UpdateChecker.EXTRA_TOKEN, token)));
+            shortcuts.add(shortcut(sm, "killtest_dyn",
+                    R.string.sc_kill_short, R.string.sc_kill_long,
+                    new Intent(this, MainActivity.class)
+                            .setAction(Intent.ACTION_VIEW)
+                            .putExtra("tab", "tools")
+                            .putExtra("kill_test", true)
+                            .putExtra(UpdateChecker.EXTRA_TOKEN, token)));
+            sm.setDynamicShortcuts(shortcuts);
+        } catch (Exception ignored) { }
+    }
+    private android.content.pm.ShortcutInfo shortcut(
+            android.content.pm.ShortcutManager sm, String id,
+            int shortLabel, int longLabel, Intent intent) {
+        return new android.content.pm.ShortcutInfo.Builder(this, id)
+                .setShortLabel(getString(shortLabel))
+                .setLongLabel(getString(longLabel))
+                .setIcon(android.graphics.drawable.Icon
+                        .createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(intent)
+                .build();
+    }
+    private void applyIntentTab(String t) {
         if ("profiles".equals(t)) selectTab(1);
         else if ("tools".equals(t)) selectTab(2);
         else if ("settings".equals(t)) selectTab(3);
-        if (intent.getBooleanExtra("show_update", false))
-            ui.postDelayed(() -> maybeAutoUpdateCheck(true), 600);
-        if (intent.getBooleanExtra("connect", false)) {
-            // Never auto-connect before app-lock unlock (exported activity:
-            // any app could otherwise trigger a connect via explicit intent).
-            if (lockPending) pendingConnect = true;
-            else ui.postDelayed(this::onConnectTap, 400);
-        }
     }
 
     @Override protected void onResume() {
-        super.onResume(); refresh(); startPolling();
-        int tmo = settings.appLockTimeoutMin();
-        if (prefs.getBoolean("app_lock", false) && !lockPending
-                && (tmo == 0 && lastUnlockMs > 0
-                    || tmo > 0 && lastUnlockMs > 0
-                    && System.currentTimeMillis() - lastUnlockMs > tmo * 60000L)) {
+        super.onResume();
+        if (prefs.getBoolean("app_lock", false) && !lockPending && lockDue())
             lockPending = true;
-            maybeAppLock();
+        suppressLockOnce = false;
+        if (lockPending) { showLockOverlay(); maybeAppLock(); return; }
+        resumePendingInstall(false);
+        refresh(); startPolling();
+        // Labels that can change outside (battery exemption, animation
+        // entry, Wi-Fi counts) refresh on return to Settings.
+        if (tab == 3 && subOverlay == null && guideOverlay == null)
+            rebuildCurrentTabKeepingScroll();
+        refreshWifiStatus();
+    }
+    private void rebuildCurrentTabKeepingScroll() {
+        if (pageScrollView != null) pendingScroll = pageScrollView.getScrollY();
+        selectTab(tab);
+    }
+    @Override public void onRequestPermissionsResult(int req,
+            String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (prefs != null && prefs.getBoolean("app_lock", false)
+                && !lockPending && lockDue()) lockPending = true;
+        if (lockPending) {
+            // Result arrived while the lock is due: no toast/rebuild
+            // over the lock screen; replay once after unlock.
+            final String[] p2 = perms; final int[] r2 = results;
+            runWhenUnlocked(() -> onRequestPermissionsResult(req, p2, r2));
+            showLockOverlay(); maybeAppLock();
+            return;
         }
+        if (req == 6 && results.length > 0
+                && results[0] != PackageManager.PERMISSION_GRANTED)
+            toast("Notifications blocked \u2014 status/update notifications "
+                    + "will not show. Enable them in Settings \u2192 Automation.");
+        // Notification permission just granted/denied: force re-post so
+        // a previously denied status notification is not cache-suppressed.
+        Notify.forceRefresh(this);
+        if (ctl != null) ctl.notifyState(true);
+        // Location/notification results change Settings labels + Wi-Fi
+        // status: refresh everything visible, evaluate Wi-Fi now.
+        WifiMonitorService.sync(this);
+        refresh();
+        refreshWifiStatus();
+        if (tab == 3 && subOverlay == null && guideOverlay == null && !lockPending)
+            rebuildCurrentTabKeepingScroll();
     }
     @Override protected void onPause() {
-        lastUnlockMs = System.currentTimeMillis(); polling = false; pollGeneration++; super.onPause();
+        pausedAtMs = System.currentTimeMillis();
+        polling = false; pollGeneration++; super.onPause();
     }
     @Override protected void onDestroy() { polling = false; pollGeneration++;
         if (ctl != null) ctl.setListener(null); super.onDestroy(); }
 
     @Override public void onBackPressed() {
+        if (lockPending) return; // locked: back never reveals content
         if (subOverlay != null) { hideSubScreen(); return; }
         if (guideOverlay != null) { hideGuide(); return; }
+        if (tab != 0) { selectTab(0); return; }
         super.onBackPressed();
     }
 
+    /** Opaque lock screen over everything until credential succeeds. */
+    private void showLockOverlay() {
+        // Launch dialogs live in their own window above the overlay:
+        // dismiss and defer them so nothing shows over the lock.
+        if (updateDialog != null && updateDialog.isShowing()) {
+            pendingShowUpdate = true;
+            updateDialog.dismiss();
+        }
+        if (whatsNewDialog != null && whatsNewDialog.isShowing()) {
+            pendingWhatsNew = true;
+            whatsNewDialog.dismiss();
+        }
+        if (onboardingDialog != null && onboardingDialog.isShowing()) {
+            deferredLaunchPrompts = true;
+            onboardingDialog.dismiss();
+        }
+        // EVERY other open dialog (export QR/private key, copy config,
+        // import preview, delete, backup, split tunnel, pickers...)
+        // lives in its own window above the overlay: dismiss it so the
+        // lock cannot be bypassed through it. It is NOT re-shown after
+        // unlock (stale/sensitive); the user is told it was closed.
+        for (AlertDialog d : new ArrayList<>(openDialogs)) {
+            if (d == updateDialog || d == whatsNewDialog
+                    || d == onboardingDialog) continue;
+            try {
+                if (d.isShowing()) { dialogClosedByLock = true; d.dismiss(); }
+            } catch (Exception ignored) { }
+        }
+        openDialogs.removeIf(d -> !d.isShowing());
+        if (subOverlay != null) subOverlay.setVisibility(View.INVISIBLE);
+        if (guideOverlay != null) guideOverlay.setVisibility(View.INVISIBLE);
+        if (rootFrame == null) return;
+        if (mainCol != null) mainCol.setVisibility(View.INVISIBLE);
+        if (lockOverlay != null) { lockOverlay.bringToFront(); return; }
+        LinearLayout lock = new LinearLayout(this);
+        lock.setOrientation(LinearLayout.VERTICAL);
+        lock.setGravity(Gravity.CENTER);
+        lock.setBackgroundColor(Ui.BG);
+        lock.setClickable(true); lock.setFocusable(true);
+        lock.setContentDescription("Aegis VPN locked");
+        lock.addView(new Ui.LogoView(this), new LinearLayout.LayoutParams(dp(96), dp(96)));
+        TextView t = tv("Aegis VPN is locked", 20, Ui.TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+        tlp.setMargins(0, dp(16), 0, dp(6));
+        lock.addView(t, tlp);
+        TextView sub = tv("Confirm your PIN / pattern / fingerprint to open.",
+                14, Ui.MUTED, false);
+        sub.setGravity(Gravity.CENTER);
+        lock.addView(sub);
+        LinearLayout btnBox = new LinearLayout(this);
+        btnBox.setOrientation(LinearLayout.VERTICAL);
+        btnBox.setPadding(dp(40), dp(10), dp(40), 0);
+        pillButton(btnBox, "Unlock", true, v -> maybeAppLock());
+        lock.addView(btnBox, new LinearLayout.LayoutParams(-1, -2));
+        lockOverlay = lock;
+        rootFrame.addView(lock, new FrameLayout.LayoutParams(-1, -1));
+        if (mainCol != null) mainCol.setVisibility(View.INVISIBLE);
+    }
+    private void hideLockOverlay() {
+        if (lockOverlay != null && rootFrame != null) rootFrame.removeView(lockOverlay);
+        lockOverlay = null;
+        if (subOverlay != null) subOverlay.setVisibility(View.VISIBLE);
+        if (guideOverlay != null) guideOverlay.setVisibility(View.VISIBLE);
+        if (mainCol != null && subOverlay == null && guideOverlay == null)
+            mainCol.setVisibility(View.VISIBLE);
+    }
     private void maybeAppLock() {
-        if (!prefs.getBoolean("app_lock", false)) return;
+        if (!prefs.getBoolean("app_lock", false)) { lockPending = false; hideLockOverlay(); return; }
+        lockPending = true;
+        showLockOverlay();
+        if (lockPromptInFlight) return; // one credential prompt only
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         if (km == null || !km.isDeviceSecure()) {
-            lockPending = false;
-            toast("App lock is ON but phone has no PIN/fingerprint — set one in Android Settings");
+            // Fail closed, never open: no credential exists to verify.
+            toastAlways("App lock is ON but this phone has no PIN/fingerprint — "
+                    + "set one in Android Settings, then reopen Aegis VPN");
+            finish();
             return;
         }
         Intent i = km.createConfirmDeviceCredentialIntent(
                 "Unlock Aegis VPN", "Confirm it's you to open the app");
-        if (i != null) startActivityForResult(i, REQ_LOCK);
+        if (i == null) {
+            toastAlways("Could not open the unlock prompt — Aegis VPN stays locked");
+            finish();
+            return;
+        }
+        lockPromptInFlight = true;
+        startActivityForResult(i, REQ_LOCK);
+    }
+    /** Request VPN consent for ONE purpose; true if prompt was shown. */
+    private boolean requestVpnConsent(int purpose, String profileId) {
+        Intent consent = VpnService.prepare(this);
+        if (consent == null) return false;
+        vpnPurpose = purpose;
+        pendingProfileId = profileId;
+        startActivityForResult(consent, REQ_VPN);
+        return true;
+    }
+    /** Connect a profile, asking consent first if needed (no surprise
+     *  auto-connect for any other purpose). Remembers recent on all paths. */
+    private void connectProfile(ProfileStore.Profile p) {
+        if (p == null) return;
+        store.setActive(p.id);
+        rememberRecent(p.id);
+        if (requestVpnConsent(VPN_CONNECT, p.id)) {
+            toast("Allow the Android VPN permission to connect to " + p.name);
+            return;
+        }
+        connecting = true;
+        ctl.connect(p);
+        ui.postDelayed(() -> { connecting = false; refresh(); }, 6000);
+        refresh();
     }
 
     // ---------------- shell / navigation ----------------
     private int dp(int v) { return Math.round(v * Ui.densityFactor * getResources().getDisplayMetrics().density); }
 
     private void buildShell() {
+        buildingShell = true;
+        try { buildShellImpl(); } finally { buildingShell = false; }
+    }
+    private void buildShellImpl() {
         FrameLayout root = new FrameLayout(this);
         rootFrame = root;
         root.addView(new Ui.BgView(this), new FrameLayout.LayoutParams(-1, -1));
@@ -283,13 +608,13 @@ public final class MainActivity extends Activity {
             item.setPadding(0, dp(7), 0, dp(5));
             Ui.IconView icon = new Ui.IconView(this, TAB_ICONS[i], Ui.MUTED);
             item.addView(icon, new LinearLayout.LayoutParams(dp(25), dp(25)));
-            TextView label = tv(TAB_NAMES[i], 11.5f, Ui.MUTED, false);
+            TextView label = tv(Logic.NAV_TABS[i], 11.5f, Ui.MUTED, false);
             label.setGravity(Gravity.CENTER);
             item.addView(label);
-            item.setContentDescription(TAB_NAMES[i] + " tab");
+            item.setContentDescription(Logic.NAV_TABS[i] + " tab");
             item.setMinimumHeight(dp(56));
             Ui.addRipple(item, 16);
-            item.setOnClickListener(v -> { haptic(v); selectTab(idx); });
+            item.setOnClickListener(v -> { haptic(v); Ui.pressFeedback(v); selectTab(idx); });
             navItems.add(item);
             navBar.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
         }
@@ -297,9 +622,23 @@ public final class MainActivity extends Activity {
         navLp.setMargins(dp(16), dp(4), dp(16), dp(14));
         col.addView(navBar, navLp);
         setContentView(root);
-        int restoreTab = pendingTab >= 0 ? pendingTab : prefs.getInt("restore_tab", -1);
+        int restoreTab = pendingTab >= 0 ? pendingTab : -1;
+        if (pendingTab < 0) {
+            // Restore ONLY if the install actually happened (running
+            // version == pending target, newer than saver). A cancelled
+            // install clears all pending keys together instead of
+            // hijacking this or a later cold launch.
+            int saved = prefs.getInt("restore_tab", -1);
+            if (saved >= 0 && Logic.shouldRestoreTab(
+                    UpdateChecker.pendingFrom(this),
+                    UpdateChecker.pendingTo(this), VERSION,
+                    UpdateChecker.pendingMs(this),
+                    System.currentTimeMillis()))
+                restoreTab = saved;
+            if (saved >= 0 || !UpdateChecker.pendingTo(this).isEmpty())
+                UpdateChecker.clearPendingState(this);
+        }
         boolean restored = restoreTab >= 0;
-        if (restored) prefs.edit().remove("restore_tab").apply();
         pendingTab = -1;
         selectTab(restored ? Math.max(0, Math.min(3, restoreTab)) : 0);
         // brief identity splash, fades out
@@ -307,6 +646,7 @@ public final class MainActivity extends Activity {
         splash.setOrientation(LinearLayout.VERTICAL);
         splash.setGravity(Gravity.CENTER);
         splash.setBackgroundColor(Ui.BG);
+        splash.setClickable(true); splash.setFocusable(true); // consumes touch
         splash.addView(new Ui.LogoView(this), new LinearLayout.LayoutParams(dp(104), dp(104)));
         TextView splashName = tv("Aegis VPN", 20, Ui.TEXT, true);
         splashName.setGravity(Gravity.CENTER);
@@ -323,6 +663,7 @@ public final class MainActivity extends Activity {
                     Logic.MOTION_EXIT_MS, () -> root.removeView(splash)),
                     Ui.dur(this, 720));
         }
+        if (lockPending) showLockOverlay();
     }
 
     /** Apply appearance IN PLACE — never recreate()/restart the activity.
@@ -335,6 +676,7 @@ public final class MainActivity extends Activity {
      *  Smooth + Aegis default instead of exiting. */
     private void recreateKeepingTab() { applyAppearanceInPlace(); }
     private void applyAppearanceInPlace() {
+        if (lockPending) { runWhenUnlocked(this::applyAppearanceInPlace); return; }
         int keepTab = tab, keepScroll = 0;
         final String reopen = subKind;
         final int reopenScroll = subScrollView != null ? subScrollView.getScrollY() : 0;
@@ -349,13 +691,7 @@ public final class MainActivity extends Activity {
             AppLog.log(this, "appearance apply failed, fallback default: "
                     + t.getClass().getSimpleName());
             try {
-                settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
-                settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
-                settings.setAccentCustom(0);
-                settings.setCornerRadius(1);
-                settings.setGlassOpacity(-1);
-                settings.setFontScale(1);
-                settings.setDensity(0);
+                resetAppearanceFull(true);
                 Ui.init(this);
                 rebuildShellInPlace(keepTab, keepScroll);
                 if (!reopen.isEmpty()) { subScroll = reopenScroll; showSubScreen(reopen); }
@@ -369,6 +705,7 @@ public final class MainActivity extends Activity {
     }
     private void rebuildShellInPlace(int keepTab, int keepScroll) {
         guideOverlay = null; subOverlay = null; subKind = ""; subScrollView = null;
+        lockOverlay = null; // buildShell re-adds it if still locked
         guideStepsBox = null;
         guideProgressText = null; guideProgressBar = null;
         navItems.clear();
@@ -388,8 +725,18 @@ public final class MainActivity extends Activity {
     }
 
     private void selectTab(int idx) {
+        if (lockPending && !buildingShell) {
+            // Async/intent navigation never moves the UI behind the lock.
+            pendingIntentTab = idx == 1 ? "profiles" : idx == 2 ? "tools"
+                    : idx == 3 ? "settings" : null;
+            if (idx == 0) runWhenUnlocked(() -> selectTab(0));
+            return;
+        }
         if (guideOverlay != null) hideGuide();
         int prev = tab;
+        if (pageScrollView != null && prev >= 0 && prev < 4)
+            tabScroll[prev] = pageScrollView.getScrollY();
+        if (idx != 1 && selectMode) { selectMode = false; selectedIds.clear(); }
         tab = idx;
         for (int i = 0; i < navItems.size(); i++) {
             LinearLayout item = (LinearLayout) navItems.get(i);
@@ -409,10 +756,12 @@ public final class MainActivity extends Activity {
         View page = idx == 0 ? buildHome() : idx == 1 ? buildProfiles()
                 : idx == 2 ? buildTools() : buildSettings();
         content.addView(page, new FrameLayout.LayoutParams(-1, -1));
-        if (pendingScroll > 0 && page instanceof ScrollView) {
-            final int sy = pendingScroll; pendingScroll = 0;
+        pageScrollView = page instanceof ScrollView ? (ScrollView) page : null;
+        final int sy = pendingScroll > 0 ? pendingScroll
+                : (idx == prev ? 0 : tabScroll[idx]);
+        pendingScroll = 0;
+        if (sy > 0 && page instanceof ScrollView)
             page.post(() -> ((ScrollView) page).scrollTo(0, sy));
-        }
         if (Ui.animOn(this)) {
             int dir = idx >= prev ? 1 : -1;
             if (page instanceof ScrollView
@@ -530,10 +879,21 @@ public final class MainActivity extends Activity {
         if (sub != null) texts.addView(tv(sub, 13, Ui.MUTED, false));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         Ui.ToggleView toggle = new Ui.ToggleView(this, checked);
-        toggle.setContentDescription(label + (checked ? " on" : " off"));
+        toggle.setLabel(label);
         toggle.setMinimumWidth(dp(56)); toggle.setMinimumHeight(dp(48));
         toggle.setListener(on -> { haptic(toggle); cb.onToggle(on); });
         row.addView(toggle);
+        row.setMinimumHeight(dp(56));
+        row.setClickable(true);
+        row.setContentDescription(label + (checked ? " on" : " off")
+                + ". Tap to toggle.");
+        Ui.addRipple(row, 14);
+        row.setOnClickListener(v -> {
+            haptic(v); Ui.pressFeedback(v);
+            toggle.setOn(!toggle.isOn(), true);
+            row.setContentDescription(label + (toggle.isOn() ? " on" : " off")
+                    + ". Tap to toggle.");
+        });
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -545,8 +905,38 @@ public final class MainActivity extends Activity {
         parent.addView(v, lp);
     }
 
-    private AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, Ui.dark ? R.style.AppDialog : R.style.AppDialogLight);
+    /** Builder that tracks every dialog and gates show() behind the
+     *  app lock: a dialog requested while locked is queued and shown
+     *  only after unlock, never over the lock screen. */
+    private final class GuardedBuilder extends AlertDialog.Builder {
+        GuardedBuilder() {
+            super(MainActivity.this,
+                    Ui.dark ? R.style.AppDialog : R.style.AppDialogLight);
+        }
+        @Override public AlertDialog create() {
+            AlertDialog d = super.create();
+            openDialogs.add(d);
+            return d;
+        }
+        @Override public AlertDialog show() {
+            if (lockPending) {
+                runWhenUnlocked(() -> {
+                    if (!isFinishing() && !isDestroyed()) show();
+                });
+                return null;
+            }
+            AlertDialog d = create();
+            showTracked(d);
+            return d;
+        }
+    }
+    private AlertDialog.Builder dialog() { return new GuardedBuilder(); }
+    /** Show a create()d dialog through the same lock gate + tracking. */
+    private void showTracked(AlertDialog d) {
+        if (d == null) return;
+        openDialogs.add(d);
+        if (lockPending) { runWhenUnlocked(() -> showTracked(d)); return; }
+        if (!isFinishing() && !isDestroyed()) d.show();
     }
 
     private EditText styledInput(String hint, String value) {
@@ -563,7 +953,36 @@ public final class MainActivity extends Activity {
         return e;
     }
 
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    private void toast(String s) {
+        // Toasts float over the lock screen and can leak profile/IP
+        // details from async completions: suppressed while locked.
+        if (lockPending) return;
+        toastAlways(s);
+    }
+    private void toastAlways(String s) {
+        if (s == null || s.isEmpty()) return;
+        try { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+        catch (Exception ignored) { }
+    }
+    /** Wrap a dialog body so long content scrolls instead of clipping. */
+    private ScrollView scrollable(View body) {
+        ScrollView sv = new ScrollView(this);
+        sv.addView(body);
+        return sv;
+    }
+    /** Single ping threshold helper (matches Logic.pingLabel bands). */
+    private int pingColor(long ms) {
+        return ms < 0 ? Ui.DANGER : ms < 60 ? Ui.ACCENT2
+                : ms < 120 ? Ui.ACCENT : ms < 220 ? Ui.AMBER : Ui.DANGER;
+    }
+    private void setPingViews(String id, long ms) {
+        List<TextView> vs = pingViewLists.get(id);
+        if (vs == null) return;
+        for (TextView v : vs) {
+            v.setText(ms < 0 ? "no reply" : ms + " ms\n" + Logic.pingLabel(ms));
+            v.setTextColor(pingColor(ms));
+        }
+    }
 
     // ---------------- HOME ----------------
     private View buildHome() {
@@ -581,11 +1000,11 @@ public final class MainActivity extends Activity {
         titles.addView(brand);
         titles.addView(tv("Private by design", 12.5f, Ui.MUTED, false));
         head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView chip = tv(ctl.isKillSwitchOn() ? "Kill Switch on" : "Kill Switch off",
-                11.5f, ctl.isKillSwitchOn() ? Ui.ACCENT2 : Ui.MUTED, true);
-        chip.setPadding(dp(11), dp(6), dp(11), dp(6));
-        chip.setBackground(Ui.rounded(this, Ui.CARD2, 20));
-        head.addView(chip);
+        homeKillChip = tv(killSwitchChipText(),
+                11.5f, ctl.killSwitchSetting() ? Ui.ACCENT2 : Ui.MUTED, true);
+        homeKillChip.setPadding(dp(11), dp(6), dp(11), dp(6));
+        homeKillChip.setBackground(Ui.rounded(this, Ui.CARD2, 20));
+        head.addView(homeKillChip);
 
         // Hero
         hero = new Ui.HeroView(this);
@@ -620,7 +1039,16 @@ public final class MainActivity extends Activity {
         killState.setPadding(dp(12), 0, 0, 0);
         kb.addView(killState, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView bannerReconnect = pillButton(killBanner, "Reconnect", true,
-                v -> { toast("Reconnecting…"); ctl.reconnectNow(); refresh(); });
+                v -> {
+                    ProfileStore.Profile ap = currentProfile();
+                    if (ap != null && requestVpnConsent(VPN_CONNECT, ap.id)) {
+                        toast("Allow the Android VPN permission to reconnect");
+                        return;
+                    }
+                    toast("Reconnecting…");
+                    if (ap != null) { store.setActive(ap.id); rememberRecent(ap.id); }
+                    ctl.reconnectNow(); refresh();
+                });
         bannerReconnect.setTextColor(Ui.ON_ACCENT);
         TextView bannerDisconnect = pillButton(killBanner,
                 "Disconnect — restore internet", false, v -> confirmRestore());
@@ -641,13 +1069,23 @@ public final class MainActivity extends Activity {
         root.addView(speedTip);
 
         // Stats grid
-        sectionTitle(root, "LIVE SESSION");
+        sessionSectionTitle = sectionTitle(root, "LIVE SESSION");
         LinearLayout grid1 = rowOf(root);
         statDown = statCard(grid1, Ui.IconView.DOWN, "Download");
         statUp = statCard(grid1, Ui.IconView.UP, "Upload");
         LinearLayout grid2 = rowOf(root);
         statSession = statCard(grid2, Ui.IconView.CLOCK, "Session");
         statHandshake = statCard(grid2, Ui.IconView.BOLT, "Handshake");
+        pillButton(root, "Reset usage stats", false, v -> dialog()
+                .setTitle("Reset usage stats?")
+                .setMessage("Recorded session history and totals on this "
+                        + "phone will be cleared. The VPN connection is not affected.")
+                .setPositiveButton("Reset stats", (d, w) -> {
+                    new Usage(this).clear();
+                    lastUsageRefreshMs = 0;
+                    toast("Usage stats reset");
+                    refresh();
+                }).setNegativeButton("Cancel", null).show());
         LinearLayout healthCard = card(root);
         LinearLayout hh = rowOf(healthCard);
         hh.addView(new Ui.IconView(this, Ui.IconView.GAUGE, Ui.ACCENT2),
@@ -668,8 +1106,11 @@ public final class MainActivity extends Activity {
         LinearLayout ipTexts = new LinearLayout(this);
         ipTexts.setOrientation(LinearLayout.VERTICAL);
         ipTexts.setPadding(dp(12), 0, 0, 0);
-        ipValue = tv("Public IP not checked", 17, Ui.TEXT, true);
-        ipSub = tv("Tap check to see the IP the world sees", 13, Ui.MUTED, false);
+        ipValue = tv(storedIpValue == null ? "Public IP not checked" : storedIpValue,
+                17, Ui.TEXT, true);
+        ipSub = tv(storedIpSub == null
+                ? "Tap check to see the IP the world sees" : storedIpSub,
+                13, Ui.MUTED, false);
         ipTexts.addView(ipValue);
         ipTexts.addView(ipSub);
         ipRow.addView(ipTexts, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -689,13 +1130,25 @@ public final class MainActivity extends Activity {
         kt.addView(tv("Fail-closed. If the VPN drops, all internet is blocked "
                 + "so your real IP never shows.", 13, Ui.MUTED, false));
         kr.addView(kt, new LinearLayout.LayoutParams(0, -2, 1f));
-        killToggle = new Ui.ToggleView(this, ctl.isKillSwitchOn());
+        // Toggle = the saved setting. Armed/blocking RIGHT NOW is a
+        // separate truth (chip + text below): while explicitly
+        // disconnected the setting can be ON yet suspended until the
+        // next connect, and the UI must say so, not "fail-closed now".
+        killToggle = new Ui.ToggleView(this, ctl.killSwitchSetting());
+        killToggle.setLabel("Kill Switch");
         killToggle.setListener(on -> {
-            if (on && VpnService.prepare(this) != null)
-                startActivityForResult(VpnService.prepare(this), REQ_VPN);
+            if (on && requestVpnConsent(VPN_KILL, null)) {
+                // Not armed until consent is granted: revert the toggle,
+                // and granting consent must NOT auto-connect.
+                killToggle.setOn(ctl.killSwitchSetting(), false);
+                toast("Allow the Android VPN permission to arm Kill Switch");
+                return;
+            }
+            boolean wasBlocked = ctl.isBlocked();
             ctl.setKillSwitch(on);
-            toast(on ? "Kill Switch ON — fail-closed from now"
-                     : "Kill Switch OFF — internet unblocked");
+            toast(on ? killSwitchArmedText(true)
+                    : wasBlocked ? "Kill Switch OFF — internet unblocked"
+                    : "Kill Switch OFF — it will not block if the VPN drops");
             refresh();
         });
         kr.addView(killToggle);
@@ -754,7 +1207,7 @@ public final class MainActivity extends Activity {
         badge.setGravity(Gravity.CENTER);
         badge.setBackground(Ui.rounded(this, Ui.CARD2, 23)); badge.setTextColor(Ui.TEXT);
         row.addView(badge, new LinearLayout.LayoutParams(dp(46), dp(46)));
-        badge.setTextSize(13f);
+        badge.setTextSize(13f * Ui.fontScale);
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(13), 0, dp(8), 0);
@@ -771,11 +1224,10 @@ public final class MainActivity extends Activity {
             long savedPing = prefs.getLong("ping_" + p.id, -1);
             TextView ping = tv(savedPing < 0 ? "— ms"
                     : savedPing + " ms\n" + Logic.pingLabel(savedPing),
-                    12.5f, savedPing < 0 ? Ui.MUTED
-                    : savedPing < 120 ? Ui.ACCENT2
-                    : savedPing < 220 ? Ui.AMBER : Ui.DANGER, true);
+                    12.5f, savedPing < 0 ? Ui.MUTED : pingColor(savedPing), true);
             ping.setGravity(Gravity.END);
             pingViews.put(p.id, ping);
+            pingViewLists.computeIfAbsent(p.id, k -> new ArrayList<>()).add(ping);
             row.addView(ping);
         }
         if (active) {
@@ -789,17 +1241,28 @@ public final class MainActivity extends Activity {
         row.setLayoutParams(lp);
         row.setClickable(true);
         row.setContentDescription(p.name + " server");
+        Ui.addRipple(row, 18);
         row.setOnClickListener(v -> {
+            haptic(v); Ui.pressFeedback(v);
             if (selectMode) {
                 if (!selectedIds.remove(p.id)) selectedIds.add(p.id);
                 refresh();
+            } else if (ctl.uiState() == Logic.UiState.PAUSED
+                    && !p.id.equals(ctl.currentProfileId())) {
+                store.setActive(p.id);
+                rememberRecent(p.id);
+                toast(p.name + " selected — VPN stays paused and will "
+                        + "use it on resume");
+                refresh();
+            } else if ((ctl.isTunnelUp() || ctl.isBlocked()
+                    || ctl.uiState() == Logic.UiState.WARNING
+                    || ctl.uiState() == Logic.UiState.RECONNECTING)
+                    && !p.id.equals(ctl.currentProfileId())) {
+                toast("Switching to " + p.name + "…");
+                connectProfile(p);
             } else {
                 store.setActive(p.id);
-                if ((ctl.isTunnelUp() || ctl.isBlocked())
-                        && !p.id.equals(ctl.currentProfileId())) {
-                    toast("Switching to " + p.name + "…");
-                    ctl.connect(p);
-                }
+                rememberRecent(p.id);
                 refresh();
             }
         });
@@ -854,7 +1317,7 @@ public final class MainActivity extends Activity {
         TextView sel = pillButton(actions, selectMode ? "Done" : "Select", false, v -> {
             selectMode = !selectMode;
             if (!selectMode) selectedIds.clear();
-            selectTab(1);
+            rebuildCurrentTabKeepingScroll();
         });
         actions.removeView(sel);
         actions.addView(sel, weight(1f, 14));
@@ -871,19 +1334,26 @@ public final class MainActivity extends Activity {
             public void afterTextChanged(android.text.Editable e){}
         });
         root.addView(search);
-        LinearLayout sortRow = rowOf(root);
-        String[] sortNames = {"All", "Favourites", "Fastest", "Country"};
-        int sortMode = prefs.getInt("server_sort", 0);
-        for (int i = 0; i < sortNames.length; i++) {
-            final int mode = i;
-            TextView chip = pillButton(sortRow, sortNames[i], mode == sortMode, v -> {
-                prefs.edit().putInt("server_sort", mode).apply();
-                selectTab(1);
-            });
-            sortRow.removeView(chip);
-            chip.setTextSize(13.5f);
-            sortRow.addView(chip, weight(1f, 8));
+        String[] sortNames = {"All (manual order)", "Favourites", "Fastest", "Country"};
+        int sortMode = Math.max(0, Math.min(3, prefs.getInt("server_sort", 0)));
+        for (int r = 0; r < 2; r++) {
+            LinearLayout sortRow = rowOf(root);
+            for (int c = 0; c < 2; c++) {
+                final int mode = r * 2 + c;
+                TextView chip = pillButton(sortRow, sortNames[mode], mode == sortMode, v -> {
+                    prefs.edit().putInt("server_sort", mode).apply();
+                    rebuildCurrentTabKeepingScroll();
+                });
+                sortRow.removeView(chip);
+                chip.setTextSize(13.5f * Ui.fontScale);
+                sortRow.addView(chip, weight(1f, 8));
+            }
         }
+        root.addView(tv(sortMode == 0
+                ? "Manual order: long-press a server → Move up / Move down."
+                : "Sorted by " + sortNames[sortMode].toLowerCase(Locale.US)
+                        + " — manual Move up/down order shows in All.",
+                12.5f, Ui.FAINT, false));
         profileList = new LinearLayout(this);
         profileList.setOrientation(LinearLayout.VERTICAL);
         root.addView(profileList);
@@ -919,7 +1389,7 @@ public final class MainActivity extends Activity {
         LinearLayout root = holder[0];
         root.addView(tv("Tools & Tests", 26, Ui.TEXT, true));
         root.addView(tv("Prove protection with your own eyes.", 14, Ui.MUTED, false));
-        sectionTitle(root, "KILL SWITCH PROOF");
+        sectionTitle(root, Logic.TOOLS_SECTIONS[0]);
         LinearLayout ks = card(root);
         LinearLayout kh = rowOf(ks);
         kh.addView(new Ui.IconView(this, Ui.IconView.SHIELD, Ui.ACCENT),
@@ -935,12 +1405,12 @@ public final class MainActivity extends Activity {
         TextView drop = pillButton(ks, "Step 2 — Simulate VPN drop", false, v -> ksStep2());
         drop.setTextColor(Ui.DANGER);
         pillButton(ks, "Step 4 — Reconnect VPN", false, v -> ksStep4());
-        ksResult = tv("", 15, Ui.TEXT, true);
+        ksResult = tv(storedKs, 15, storedKsColor == 0 ? Ui.TEXT : storedKsColor, true);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
         rlp.setMargins(0, dp(14), 0, 0);
         ks.addView(ksResult, rlp);
 
-        sectionTitle(root, "LEAK & SPEED");
+        sectionTitle(root, Logic.TOOLS_SECTIONS[1]);
         LinearLayout leak = card(root);
         leak.addView(tv("IP + DNS Leak Check", 17, Ui.TEXT, true));
         leak.addView(tv("Public IP, the DNS resolver that actually answers, "
@@ -961,8 +1431,10 @@ public final class MainActivity extends Activity {
                         + "This app cannot change another app's WebRTC setting — "
                         + "anyone claiming otherwise is faking it.")
                 .setPositiveButton("Got it", null).show());
-        leakResult = tv("", 14.5f, Ui.MUTED, false);
-        leak.addView(leakResult, rlp);
+        leakResult = tv(storedLeak, 14.5f, Ui.MUTED, false);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
+        llp.setMargins(0, dp(14), 0, 0);
+        leak.addView(leakResult, llp);
 
         LinearLayout speed = card(root);
         speed.addView(tv("Speed & Ping Test", 17, Ui.TEXT, true));
@@ -971,10 +1443,12 @@ public final class MainActivity extends Activity {
         pillButton(speed, "Run speed test", true, v -> speedTest());
         pillButton(speed, "Speed test history", false, v -> speedHistory());
         pillButton(speed, "MTU help — why speed can stall", false, v -> mtuProbe());
-        speedResult = tv("", 14.5f, Ui.MUTED, false);
-        speed.addView(speedResult, rlp);
+        speedResult = tv(storedSpeed, 14.5f, Ui.MUTED, false);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.setMargins(0, dp(14), 0, 0);
+        speed.addView(speedResult, slp);
 
-        sectionTitle(root, "DATA USAGE");
+        sectionTitle(root, Logic.TOOLS_SECTIONS[2]);
         LinearLayout usage = card(root);
         usageSummary = tv("", 15, Ui.TEXT, true);
         usage.addView(usageSummary);
@@ -992,7 +1466,7 @@ public final class MainActivity extends Activity {
             refreshUsage();
         });
 
-        sectionTitle(root, "CONNECTION LOG");
+        sectionTitle(root, Logic.TOOLS_SECTIONS[3]);
         LinearLayout logCard = card(root);
         logCard.addView(tv("Connection events only — never your traffic or destinations.",
                 13.5f, Ui.MUTED, false));
@@ -1012,33 +1486,40 @@ public final class MainActivity extends Activity {
         ScrollView scroll = pageScroll(holder);
         LinearLayout root = holder[0];
         root.addView(tv("Settings", 29, Ui.TEXT, true));
-        root.addView(tv("Everything in one serial order. Applied when you connect, unless noted.",
+        root.addView(tv("Aegis VPN v" + VERSION
+                + " — everything in one serial order. Applied when you connect, unless noted.",
                 14, Ui.MUTED, false));
 
         // 4.1 CONNECTION
         sectionTitle(root, Logic.SETTINGS_GROUPS[0]);
         LinearLayout set = card(root);
-        pillButton(set, "DNS: " + AppSettings.DNS_NAMES[settings.dnsIndex()], false, v ->
+        dnsBtn = pillButton(set, dnsButtonLabel(), false, v ->
                 dialog().setTitle("Choose DNS")
-                        .setSingleChoiceItems(AppSettings.DNS_NAMES, settings.dnsIndex(),
+                        .setSingleChoiceItems(AppSettings.DNS_NAMES,
+                                Math.max(0, Math.min(AppSettings.DNS_NAMES.length - 1,
+                                        settings.dnsIndex())),
                                 (d, which) -> {
-                                    settings.setDnsIndex(which);
-                                    ((TextView) v).setText("DNS: "
-                                            + AppSettings.DNS_NAMES[which]);
+                                    settings.setDnsIndex(which); // clears custom
+                                    syncDnsButtons();
                                     AppLog.log(this, "DNS set to "
                                             + AppSettings.DNS_NAMES[which]);
                                     d.dismiss();
                                     toast("DNS saved — applies on next connect");
                                 }).show());
-        pillButton(set, "Custom DNS: " + (settings.customDns().isEmpty()
-                ? "off" : settings.customDns()), false,
+        customDnsBtn = pillButton(set, customDnsButtonLabel(), false,
                 v -> customDnsDialog((TextView) v));
-        pillButton(set, "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "auto 1420"),
-                false, v -> numberDialog("MTU (0 = auto 1420; use 1280 only if pages stall)",
-                        settings.mtu(), val -> {
+        dnsEffective = tv(effectiveDnsText(), 13, Ui.MUTED, false);
+        LinearLayout.LayoutParams delp = new LinearLayout.LayoutParams(-1, -2);
+        delp.setMargins(dp(4), dp(10), dp(4), 0);
+        set.addView(dnsEffective, delp);
+        pillButton(set, "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "auto (1420 if profile silent)"),
+                false, v -> numberDialog("MTU — 0 = auto (1420 only if the profile "
+                                + "does not set MTU); use 1280 only if pages stall",
+                        settings.mtu(), 0, 1500, val -> {
                             settings.setMtu(val);
                             ((TextView) v).setText("MTU: "
-                                    + (val > 0 ? val : "auto 1420"));
+                                    + (settings.mtu() > 0 ? settings.mtu()
+                                            : "auto (1420 if profile silent)"));
                         }));
         switchRow(set, Ui.IconView.GAUGE, "Auto MTU (1420 — faster)",
                 "Avoids fragmentation blackholes on mobile/PPPoE paths",
@@ -1048,13 +1529,16 @@ public final class MainActivity extends Activity {
                 });
         divider(set);
         pillButton(set, "Persistent keepalive: "
-                + (settings.keepalive() > 0 ? settings.keepalive() + "s" : "auto 25s"),
+                + (settings.keepalive() > 0 ? settings.keepalive() + "s"
+                        : "profile value (25s if profile silent)"),
                 false, v -> numberDialog(
-                        "Persistent keepalive seconds (0 = profile default, typical 25)",
-                        settings.keepalive(), val -> {
+                        "Persistent keepalive seconds — 0 = keep the profile's "
+                                + "value (25s is added only if the profile has none)",
+                        settings.keepalive(), 0, 600, val -> {
                             settings.setKeepalive(val);
                             ((TextView) v).setText("Persistent keepalive: "
-                                    + (val > 0 ? val + "s" : "auto 25s"));
+                                    + (settings.keepalive() > 0 ? settings.keepalive() + "s"
+                                            : "profile value (25s if profile silent)"));
                         }));
         switchRow(set, Ui.IconView.BOLT, "Automatic failover",
                 "If a server dies, switch to the next fastest saved server. "
@@ -1062,6 +1546,7 @@ public final class MainActivity extends Activity {
                 settings.autoFailover(), on -> {
                     settings.setAutoFailover(on);
                     toast("Failover " + (on ? "ON" : "OFF"));
+                    syncAllDayFromComponents(on);
                 });
         divider(set);
         switchRow(set, Ui.IconView.WIFI, "LAN bypass",
@@ -1103,9 +1588,13 @@ public final class MainActivity extends Activity {
         pillButton(prot, "App lock timeout: " + lockTimeoutLabel(), false,
                 v -> lockTimeoutDialog((TextView) v));
         switchRow(prot, Ui.IconView.LOCK, "Screenshot protection",
-                "Block screenshots/recording of this app (applies on restart)",
+                "Block screenshots/recording of this app (applies immediately)",
                 settings.screenshotProtect(), on -> { settings.setScreenshotProtect(on);
-                    toast("Screenshot protection " + (on ? "ON" : "OFF") + " — restart app to apply"); });
+                    if (on) getWindow().addFlags(
+                            android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    else getWindow().clearFlags(
+                            android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    toast("Screenshot protection " + (on ? "ON" : "OFF") + " — applied now"); });
 
         // 4.3 AUTOMATION
         sectionTitle(root, Logic.SETTINGS_GROUPS[2]);
@@ -1117,8 +1606,11 @@ public final class MainActivity extends Activity {
                 settings.allDayMode(), on -> {
                     settings.setAllDayMode(on);
                     toast(on ? "All-day mode ON" : "All-day mode OFF (individual settings kept)");
+                    if (on && notificationsBlocked())
+                        toast("Notifications blocked \u2014 allow them below "
+                                + "under Status notification");
                     if (on && !isBatteryExempt()) requestBatteryExempt();
-                    refresh();
+                    rebuildCurrentTabKeepingScroll(); // sync component switches
                 });
         divider(auto);
         switchRow(auto, Ui.IconView.WIFI, "Auto-connect on untrusted Wi-Fi",
@@ -1132,8 +1624,8 @@ public final class MainActivity extends Activity {
                                 Manifest.permission.ACCESS_FINE_LOCATION,
                                 Manifest.permission.NEARBY_WIFI_DEVICES}, 5);
                     }
-                    WifiMonitorService.sync(this);
                     toast("Auto Wi-Fi protection " + (on ? "ON" : "OFF"));
+                    evaluateWifiNow();
                     refreshWifiStatus();
                 });
         pillButton(auto, "Trust current Wi-Fi", false, v -> {
@@ -1145,9 +1637,13 @@ public final class MainActivity extends Activity {
             Set<String> s = settings.trustedSsids();
             s.add(ssid);
             settings.setTrustedSsids(s);
+            Set<String> a = settings.alwaysSsids();
+            if (a.remove(ssid)) settings.setAlwaysSsids(a); // exclusive
             AppLog.log(this, "Trusted Wi-Fi added");
             toast("Trusted: " + ssid);
+            evaluateWifiNow();
             refreshWifiStatus();
+            rebuildCurrentTabKeepingScroll();
         });
         pillButton(auto, "Always protect current Wi-Fi", false, v -> {
             String ssid = WifiMonitorService.currentSsid(this);
@@ -1161,19 +1657,28 @@ public final class MainActivity extends Activity {
             java.util.Set<String> t = settings.trustedSsids();
             t.remove(ssid);
             settings.setTrustedSsids(t);
-            WifiMonitorService.sync(this);
+            evaluateWifiNow();
             toast("Always protect: " + ssid + " — VPN auto-connects here");
+            refreshWifiStatus();
+            rebuildCurrentTabKeepingScroll();
         });
-        pillButton(auto, "Manage trusted networks", false, v -> manageTrusted());
+        pillButton(auto, "Manage trusted networks ("
+                + settings.trustedSsids().size() + ")", false, v -> manageTrusted());
         pillButton(auto, "Clear always-protect list ("
                 + settings.alwaysSsids().size() + ")", false, v -> {
             settings.setAlwaysSsids(new HashSet<>());
+            evaluateWifiNow();
             toast("Always-protect list cleared");
+            refreshWifiStatus();
+            rebuildCurrentTabKeepingScroll();
         });
-        pillButton(auto, "Clear trusted Wi-Fi list", false, v -> {
+        pillButton(auto, "Clear trusted Wi-Fi list ("
+                + settings.trustedSsids().size() + ")", false, v -> {
             settings.setTrustedSsids(new HashSet<>());
+            evaluateWifiNow();
             toast("Trusted list cleared");
             refreshWifiStatus();
+            rebuildCurrentTabKeepingScroll();
         });
         wifiStatus = tv("", 13.5f, Ui.MUTED, false);
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1184,6 +1689,7 @@ public final class MainActivity extends Activity {
         switchRow(auto, Ui.IconView.WIFI, "Auto-connect on mobile data",
                 "Connect automatically when mobile data becomes active",
                 settings.autoMobile(), on -> { settings.setAutoMobile(on);
+                    if (on) ctl.evaluateAutoMobile("setting-enabled");
                     toast("Mobile auto-connect " + (on ? "ON" : "OFF")); });
         divider(auto);
         switchRow(auto, Ui.IconView.CLOCK, "Start on boot",
@@ -1191,6 +1697,7 @@ public final class MainActivity extends Activity {
                 settings.startOnBoot(), on -> {
                     settings.setStartOnBoot(on);
                     toast("Start on boot " + (on ? "ON" : "OFF"));
+                    syncAllDayFromComponents(on);
                 });
         divider(auto);
         boolean exempt = isBatteryExempt();
@@ -1212,10 +1719,10 @@ public final class MainActivity extends Activity {
                         + "\"autostart\" and \"background\".")
                 .setPositiveButton("Got it", null).show());
         divider(auto);
-        pillButton(auto, "Pause VPN (5 / 15 / 30 / 60 / custom)", false, v -> pauseDialog());
+        pauseBtn = pillButton(auto, pauseButtonLabel(), false, v -> pauseDialog());
         pillButton(auto, "Data-usage alert: " + (settings.dataAlertMb() > 0
                 ? settings.dataAlertMb() + " MB" : "off"), false, v ->
-                numberDialog("Alert after VPN data today (MB, 0 = off)", settings.dataAlertMb(), val -> {
+                numberDialog("Alert after VPN data today (MB, 0 = off)", settings.dataAlertMb(), 0, 1000000, val -> {
                     settings.setDataAlertMb(val);
                     ((TextView) v).setText("Data-usage alert: " + (val > 0 ? val + " MB" : "off"));
                 }));
@@ -1235,16 +1742,20 @@ public final class MainActivity extends Activity {
                 "Live status with Connect / Disconnect action",
                 prefs.getBoolean("status_notification", true), on -> {
                     prefs.edit().putBoolean("status_notification", on).apply();
-                    if (on && Build.VERSION.SDK_INT >= 33
-                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(new String[]{
-                                Manifest.permission.POST_NOTIFICATIONS}, 6);
-                    }
+                    Notify.forceRefresh(this);
+                    ctl.notifyState(true);
+                    if (on) requestNotificationPermission(
+                            "The live status notification (with its "
+                            + "Disconnect \u2014 restore internet action)");
                     if (!on) Notify.cancel(this);
                     else refresh();
                     toast("Status notification " + (on ? "ON" : "OFF"));
+                    syncAllDayFromComponents(on);
+                    rebuildCurrentTabKeepingScroll();
                 });
+        if (prefs.getBoolean("status_notification", true))
+            addNotificationWarning(auto,
+                    "the live status notification");
 
         // 4.4 APPEARANCE & MOTION — dedicated screens (diagram v1.9.6):
         // Animation work lives in ONE Animation screen, colour/UI in ONE
@@ -1256,20 +1767,7 @@ public final class MainActivity extends Activity {
         pillButton(look, "Appearance — " + Logic.UI_NAMES[settings.uiStyle()]
                 + "  ›", false, v -> showSubScreen("appearance"));
         pillButton(look, "Reset appearance — Smooth + Aegis default", false, v -> {
-            settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
-            settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
-            settings.setAccentCustom(0);
-            settings.setCornerRadius(1);
-            settings.setGlassOpacity(-1);
-            settings.setFontScale(1);
-            settings.setDensity(0);
-            settings.setCustomBg(0); settings.setCustomSurface(0); settings.setCustomText(0);
-            settings.setCustomDuration(100); settings.setCustomOvershoot(100);
-            settings.setCustomStaggerMs(45); settings.setCustomDirection(0);
-            settings.setAnimSpeed(1);
-            settings.setPressEffect(0);
-            settings.setAnimStagger(true);
-            Ui.reloadMotion(this);
+            resetAppearanceFull(true);
             toast("Appearance reset — Smooth + Aegis");
             applyAppearanceInPlace();
         });
@@ -1306,7 +1804,7 @@ public final class MainActivity extends Activity {
         pillButton(acct, "Export encrypted backup (password)", false,
                 v -> exportEncryptedBackup());
         pillButton(acct, "Import settings backup", false,
-                v -> pickFile("application/json", REQ_BACKUP));
+                v -> pickFile("*/*", REQ_BACKUP));
 
         // 4.7 UPDATES
         sectionTitle(root, Logic.SETTINGS_GROUPS[6]);
@@ -1315,14 +1813,14 @@ public final class MainActivity extends Activity {
                 "Daily background check — told as soon as a new version is published",
                 UpdateChecker.notificationsOn(this), on -> {
                     UpdateChecker.setNotificationsOn(this, on);
-                    if (on && Build.VERSION.SDK_INT >= 33
-                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(new String[]{
-                                Manifest.permission.POST_NOTIFICATIONS}, 6);
-                    }
+                    if (on) requestNotificationPermission(
+                            "Update notifications (told when a new "
+                            + "version is published)");
                     toast("Update notifications " + (on ? "ON" : "OFF"));
+                    rebuildCurrentTabKeepingScroll();
                 });
+        if (UpdateChecker.notificationsOn(this))
+            addNotificationWarning(upd, "update notifications");
         pillButton(upd, "Check for updates now", true, v -> checkUpdate());
         pillButton(upd, "What's new — changelog", false, v -> showChangelog());
 
@@ -1338,6 +1836,66 @@ public final class MainActivity extends Activity {
         vlp.setMargins(0, dp(14), 0, 0);
         about.addView(ver, vlp);
         return scroll;
+    }
+
+    // ---- notification permission: asked in context, warned in-app ----
+    private boolean notificationsBlocked() {
+        boolean perm = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED;
+        android.app.NotificationManager nm = (android.app.NotificationManager)
+                getSystemService(NOTIFICATION_SERVICE);
+        boolean enabled = nm == null || nm.areNotificationsEnabled();
+        return Logic.notificationsBlocked(Build.VERSION.SDK_INT, perm, enabled);
+    }
+    /** Ask in context (the toggle/connect that needs notifications).
+     *  If Android will no longer show the prompt, explain honestly and
+     *  offer the system notification settings instead of silence. */
+    private void requestNotificationPermission(String why) {
+        if (!notificationsBlocked()) return;
+        boolean permDenied = Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED;
+        if (permDenied && (!prefs.getBoolean("notif_prompted", false)
+                || shouldShowRequestPermissionRationale(
+                        Manifest.permission.POST_NOTIFICATIONS))) {
+            prefs.edit().putBoolean("notif_prompted", true).apply();
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, 6);
+            return;
+        }
+        dialog().setTitle("Notifications are blocked")
+            .setMessage(why + "\n\nAndroid is blocking Aegis VPN "
+                    + "notifications, so they will not show until you "
+                    + "allow them in system settings.")
+            .setPositiveButton("Open notification settings", (d, w) -> {
+                try {
+                    startActivity(new Intent(
+                            Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE,
+                                    getPackageName()));
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Exception e2) {
+                        toast("Open Settings \u2192 Apps \u2192 Aegis VPN "
+                                + "\u2192 Notifications");
+                    }
+                }
+            })
+            .setNegativeButton("Later", null).show();
+    }
+    private void addNotificationWarning(LinearLayout parent, String why) {
+        if (!notificationsBlocked()) return;
+        TextView warn = tv("\u26a0 Notifications are blocked \u2014 " + why
+                + " will not show.", 13.5f, Ui.AMBER, true);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
+        wlp.setMargins(dp(4), dp(10), dp(4), 0);
+        parent.addView(warn, wlp);
+        pillButton(parent, "Allow notifications", true,
+                v -> requestNotificationPermission(why));
     }
 
     private boolean isBatteryExempt() {
@@ -1362,67 +1920,229 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String dnsButtonLabel() {
+        return "DNS: " + AppSettings.DNS_NAMES[settings.dnsIndex()]
+                + (settings.customDns().isEmpty() ? "" : " (custom DNS overrides)");
+    }
+    private String customDnsButtonLabel() {
+        return "Custom DNS: " + (settings.customDns().isEmpty()
+                ? "off" : settings.customDns());
+    }
+    private String effectiveDnsText() {
+        ProfileStore.Profile active = store.byId(store.activeId());
+        String profileDns = active == null ? null
+                : Logic.configValue(active.conf, "DNS");
+        String eff = settings.dnsValue();
+        String source;
+        if (!eff.isEmpty()) source = settings.customDns().isEmpty()
+                ? "preset" : "custom";
+        else if (profileDns != null && !profileDns.isEmpty()) {
+            eff = profileDns; source = "profile";
+        } else { eff = "1.1.1.1, 1.0.0.1"; source = "fallback (profile has none)"; }
+        return "Effective DNS on next connect: " + eff + " (" + source + ")"
+                + (ctl.isTunnelUp() ? "\nCurrent tunnel keeps its DNS until reconnect." : "");
+    }
+    private void syncDnsButtons() {
+        if (dnsBtn != null) dnsBtn.setText(dnsButtonLabel());
+        if (customDnsBtn != null) customDnsBtn.setText(customDnsButtonLabel());
+        if (dnsEffective != null) dnsEffective.setText(effectiveDnsText());
+    }
+    /** Turning any all-day component off turns the all-day switch off. */
+    private void syncAllDayFromComponents(boolean componentOn) {
+        if (!componentOn && settings.allDayMode()) {
+            settings.setAllDayMode(false);
+            toast("All-day mode OFF (a component was turned off)");
+            if (tab == 3) rebuildCurrentTabKeepingScroll();
+        }
+    }
+    private String pauseButtonLabel() {
+        long left = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
+        if (left > 0) return "VPN paused — resumes in " + formatCountdown(left)
+                + " (tap to change)";
+        if (ctl.uiState() == Logic.UiState.PAUSED)
+            return "VPN paused on trusted Wi-Fi (tap to resume/change)";
+        Logic.UiState st = ctl.uiState();
+        return (st == Logic.UiState.CONNECTED || st == Logic.UiState.RECONNECTING
+                || st == Logic.UiState.BLOCKED)
+                ? "Pause VPN (5 / 15 / 30 / 60 / custom)"
+                : "Pause VPN (connect first)";
+    }
+    private String formatCountdown(long ms) {
+        long sec = Math.max(0, ms / 1000);
+        return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
+    }
+    /** Full appearance reset: every appearance/motion key, no leftovers. */
+    private void resetAppearanceFull(boolean includeAnim) {
+        prefs.edit().putInt("theme", 0).apply();
+        settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
+        settings.setAccentCustom(0);
+        settings.setCornerRadius(1);
+        settings.setGlassOpacity(-1);
+        settings.setFontScale(1);
+        settings.setDensity(0);
+        settings.setCustomBg(0); settings.setCustomSurface(0); settings.setCustomText(0);
+        if (includeAnim) {
+            settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
+            settings.setAnimSpeed(1);
+            settings.setPressEffect(0);
+            settings.setAnimStagger(true);
+            settings.setDriftSpeed(1);
+            settings.setCustomDuration(100); settings.setCustomOvershoot(100);
+            settings.setCustomStaggerMs(45); settings.setCustomDirection(0);
+            settings.setHaptics(true); settings.setHapticStrength(1);
+        }
+        Ui.reloadMotion(this);
+    }
+
     // ---------------- refresh / state ----------------
+    /** Profile the tunnel is actually on (failover/switch may differ
+     *  from the selected/active one). Falls back to selected. */
+    private ProfileStore.Profile currentProfile() {
+        ProfileStore.Profile p = store.byId(ctl.currentProfileId());
+        return p != null ? p : store.byId(store.activeId());
+    }
+    private String stateLabel(Logic.UiState st) {
+        switch (st) {
+            case CONNECTED: return "Connected";
+            case RECONNECTING: return "Reconnecting";
+            case BLOCKED: return "Blocked by Kill Switch";
+            case PAUSED: return ctl.isTrustedPause()
+                    && Logic.pauseRemainingMs(ctl.pauseUntilMs(),
+                            System.currentTimeMillis()) <= 0
+                    ? "Paused on trusted Wi-Fi" : "Paused";
+            case WARNING: return "Kill Switch warning — NOT blocked";
+            default: return "Off";
+        }
+    }
     private void refresh() {
         boolean up = ctl.isTunnelUp();
-        boolean blocked = ctl.isBlocked();
         ProfileStore.Profile active = store.byId(store.activeId());
         if (hero != null) {
-            int health = ctl.health();
-            boolean stale = health == VpnController.HEALTH_STALE;
-            boolean connectingHealth = health == VpnController.HEALTH_CONNECTING;
+            // Hero/status derive from ctl.uiState() ONLY (single source
+            // of truth): trusted-Wi-Fi pause has no pause_until, so the
+            // old health/pauseLeft derivation showed it as OFF.
+            Logic.UiState uiState = ctl.uiState();
+            boolean warning = uiState == Logic.UiState.WARNING;
+            boolean paused = uiState == Logic.UiState.PAUSED;
             long pauseLeft = Logic.pauseRemainingMs(ctl.pauseUntilMs(), System.currentTimeMillis());
-            hero.setState(pauseLeft > 0 ? Ui.HeroView.PAUSED
-                    : health == VpnController.HEALTH_CONNECTED ? Ui.HeroView.ON
-                    : blocked || stale ? Ui.HeroView.BLOCKED
-                    : connecting || connectingHealth ? Ui.HeroView.CONNECTING
+            boolean trustedPause = paused && pauseLeft <= 0;
+            ProfileStore.Profile current = currentProfile();
+            ProfileStore.Profile shown = uiState == Logic.UiState.OFF
+                    ? active : current;
+            hero.setState(paused ? Ui.HeroView.PAUSED
+                    : warning ? Ui.HeroView.WARNING
+                    : uiState == Logic.UiState.CONNECTED ? Ui.HeroView.ON
+                    : uiState == Logic.UiState.BLOCKED ? Ui.HeroView.BLOCKED
+                    : uiState == Logic.UiState.RECONNECTING ? Ui.HeroView.CONNECTING
                     : Ui.HeroView.OFF);
-            String newStatus = pauseLeft > 0 ? "Paused"
-                    : health == VpnController.HEALTH_CONNECTED ? "Connected"
-                    : connectingHealth ? "Connecting…"
-                    : stale ? "Reconnecting…"
-                    : blocked ? "Blocked"
-                    : connecting ? "Connecting…" : "Disconnected";
+            hero.setContentDescription(warning
+                    ? "Kill Switch warning — VPN down and not blocked. Tap to reconnect."
+                    : paused ? "VPN paused — real IP visible. Tap to resume or disconnect."
+                    : "Connect or disconnect VPN");
+            String newStatus = paused ? "Paused"
+                    : warning ? "Kill Switch warning"
+                    : uiState == Logic.UiState.CONNECTED ? "Connected"
+                    : uiState == Logic.UiState.RECONNECTING ? "Reconnecting…"
+                    : uiState == Logic.UiState.BLOCKED ? "Blocked"
+                    : "Disconnected";
             if (!newStatus.equals(statusTitle.getText().toString())) {
                 statusTitle.setText(newStatus);
                 if (Ui.animOn(this))
                     Ui.animateEnter(statusTitle, Logic.MOTION_PAGE_MS, 0, 1);
             }
-            statusTitle.setTextColor(health == VpnController.HEALTH_CONNECTED ? Ui.ACCENT2
-                    : stale ? Ui.AMBER : blocked ? Ui.DANGER : Ui.TEXT);
+            statusTitle.setTextColor(uiState == Logic.UiState.CONNECTED ? Ui.ACCENT2
+                    : warning || uiState == Logic.UiState.BLOCKED ? Ui.DANGER
+                    : paused || uiState == Logic.UiState.RECONNECTING
+                            ? Ui.AMBER : Ui.TEXT);
+            if (homeKillChip != null) {
+                homeKillChip.setText(killSwitchChipText());
+                homeKillChip.setTextColor(warning ? Ui.DANGER
+                        : ctl.killSwitchSetting() ? Ui.ACCENT2 : Ui.MUTED);
+            }
             if (healthText != null) {
                 long age = ctl.handshakeAgeSec();
-                long ping = active == null ? -1 : prefs.getLong("ping_" + active.id, -1);
-                int score = health == VpnController.HEALTH_CONNECTED
+                long ping = shown == null ? -1 : prefs.getLong("ping_" + shown.id, -1);
+                int score = uiState == Logic.UiState.CONNECTED
                         ? Logic.healthScore(Math.max(0, age), ping, 1) : 0;
                 healthText.setText(
-                        "State: " + (health == VpnController.HEALTH_CONNECTED ? "Healthy"
-                                : stale ? "Problem — server not answering, auto-switching"
-                                : blocked ? "Blocked by Kill Switch" : "Off")
+                        "State: " + (warning ? "WARNING — VPN down and NOT blocked; "
+                                        + "real IP may be visible, reconnect now"
+                                : uiState == Logic.UiState.CONNECTED ? "Healthy"
+                                : uiState == Logic.UiState.RECONNECTING
+                                        ? "Reconnecting — server not answering yet"
+                                : uiState == Logic.UiState.BLOCKED ? "Blocked by Kill Switch"
+                                : trustedPause ? "Paused on trusted Wi-Fi — real IP visible"
+                                : paused ? "Paused — real IP visible" : "Off")
+                        + (shown == null || uiState == Logic.UiState.OFF ? ""
+                                : "\nServer: " + shown.name)
                         + "\nHandshake: " + (age < 0 ? "none yet" : age + "s ago")
                         + "   •   Ping: " + (ping < 0 ? "not measured" : ping + " ms")
                         + "\nNetwork: " + ctl.networkType()
                         + "   •   Last reconnect: " + (ctl.lastReconnectMs() == 0 ? "never"
                                 : new SimpleDateFormat("HH:mm:ss", Locale.US)
                                         .format(new Date(ctl.lastReconnectMs())))
-                        + (health == VpnController.HEALTH_CONNECTED
+                        + (uiState == Logic.UiState.CONNECTED
                                 ? "\nHealth score: " + score + "/100" : ""));
             }
-            statusSub.setText(active == null
+            statusSub.setText(shown == null
                     ? "Import a server profile to get started"
-                    : blocked
+                    : warning
+                        ? "VPN is down and traffic is NOT blocked — your real IP "
+                          + "may be visible. Tap Reconnect now, or Disconnect "
+                          + "below to restore internet on purpose."
+                    : trustedPause
+                        ? "Paused on trusted Wi-Fi"
+                          + (current == null ? "" : " (" + current.name + ")")
+                          + " — your real IP is visible here. It resumes "
+                          + "when you leave this network, or tap Resume."
+                    : paused
+                        ? "Resumes in " + formatCountdown(pauseLeft)
+                          + " — your real IP is visible while paused."
+                    : uiState == Logic.UiState.BLOCKED
                         ? "Internet is blocked on purpose so your real IP never "
                           + "leaks. Tap Reconnect, or Disconnect below to restore internet."
-                    : (up ? "Protected via " : "Tap the ring to connect via ")
-                      + active.name
-                      + (active.country.isEmpty() ? "" : "  •  " + active.country));
+                    : uiState == Logic.UiState.CONNECTED
+                        ? "Protected via " + shown.name
+                          + (shown.country.isEmpty() ? "" : "  •  " + shown.country)
+                    : uiState == Logic.UiState.RECONNECTING
+                        ? "Connecting via " + shown.name
+                          + " — not protected until it shows Connected."
+                    : "Tap the ring to connect via " + shown.name
+                      + (shown.country.isEmpty() ? "" : "  •  " + shown.country));
+            // Last-session stats when not live (label says which it is)
+            if (sessionSectionTitle != null && statDown != null) {
+                if (up) sessionSectionTitle.setText("LIVE SESSION");
+                else {
+                    sessionSectionTitle.setText("LAST SESSION (RECORDED)");
+                    List<Usage.Session> ss = new Usage(this).sessions();
+                    if (ss.isEmpty()) {
+                        statDown.setText("—"); statUp.setText("—");
+                        statSession.setText("—");
+                        if (ctl.lastError() == null) statHandshake.setText("—");
+                    } else {
+                        Usage.Session last = ss.get(ss.size() - 1);
+                        statDown.setText(Logic.formatBytes(last.rx));
+                        statUp.setText(Logic.formatBytes(last.tx));
+                        long secs = Math.max(0, (last.endMs - last.startMs) / 1000);
+                        statSession.setText(String.format(Locale.US, "%02d:%02d:%02d",
+                                secs / 3600, (secs % 3600) / 60, secs % 60));
+                        if (ctl.lastError() == null) statHandshake.setText("—");
+                    }
+                }
+            }
             renderHomeActions();
-            if (killToggle != null && killToggle.isOn() != ctl.isKillSwitchOn())
-                killToggle.setOn(ctl.isKillSwitchOn(), false);
+            if (killToggle != null
+                    && killToggle.isOn() != ctl.killSwitchSetting())
+                killToggle.setOn(ctl.killSwitchSetting(), false);
             boolean revoked = prefs.getBoolean("kill_revoked", false);
-            if (blocked || revoked) {
+            if (uiState == Logic.UiState.BLOCKED || revoked || warning) {
                 killBanner.setVisibility(View.VISIBLE);
-                killState.setText(blocked
+                killState.setText(warning
+                        ? "Kill Switch warning: the VPN is down and traffic is "
+                          + "NOT blocked, so your real IP may be visible right "
+                          + "now. Tap Reconnect, or Disconnect to restore "
+                          + "internet on purpose."
+                        : uiState == Logic.UiState.BLOCKED
                         ? "Why is internet blocked? The VPN is down and Kill Switch "
                           + "is protecting you, so your real IP cannot leak. "
                           + "Choose Reconnect, or Disconnect to restore internet "
@@ -1430,16 +2150,20 @@ public final class MainActivity extends Activity {
                         : "Warning: another VPN/system removed the Kill Switch. "
                           + "Enable Block connections without VPN in Android settings.");
             } else killBanner.setVisibility(View.GONE);
-            alwaysOnText.setText("Android Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
+            if (ctl.isAlwaysOn() && ctl.isLockdown()
+                    && !Logic.guideDone(guideMask(), 11))
+                setGuideDone(11, true);
+            alwaysOnText.setText(killSwitchArmedText(false)
+                    + "\nAndroid Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
                     + "   •   Block without VPN: " + (ctl.isLockdown() ? "ON" : "OFF")
                     + "\nFor best protection keep both ON.");
-            if (speedTip != null && active != null) {
+            if (speedTip != null && shown != null) {
                 boolean nearExists = false;
                 for (ProfileStore.Profile pp : store.list())
                     if (Logic.countryRank(pp.country) <= 3) nearExists = true;
-                boolean warn = Logic.farServerWarning(active.country, nearExists);
+                boolean warn = Logic.farServerWarning(shown.country, nearExists);
                 speedTip.setVisibility(warn ? View.VISIBLE : View.GONE);
-                if (warn) speedTip.setText("Speed tip: " + active.country
+                if (warn) speedTip.setText("Speed tip: " + shown.country
                         + " is far from Bangladesh, so speed/ping will be slow. "
                         + "Your Singapore/Japan profile will usually be much "
                         + "faster — tap Fastest server above.");
@@ -1450,10 +2174,12 @@ public final class MainActivity extends Activity {
         }
         if (profileList != null && tab == 1) {
             StringBuilder sig = new StringBuilder(profileQuery)
-                    .append(selectMode).append(selectedIds);
+                    .append(selectMode).append(selectedIds)
+                    .append(prefs.getInt("server_sort", 0));
             for (ProfileStore.Profile pp : store.list())
                 sig.append('|').append(pp.id).append(pp.name).append(pp.country)
-                   .append(pp.favourite).append(pp.inPool)
+                   .append(pp.favourite).append(pp.inPool).append(pp.order)
+                   .append(pp.tag).append(Logic.configValue(pp.conf, "Endpoint"))
                    .append(prefs.getLong("ping_" + pp.id, -1));
             sig.append(active == null ? "-" : active.id);
             if (!sig.toString().equals(profileListSig)) {
@@ -1468,6 +2194,14 @@ public final class MainActivity extends Activity {
                 refreshUsage();
             }
         }
+        if (pauseBtn != null && tab == 3) {
+            pauseBtn.setText(pauseButtonLabel());
+            Logic.UiState st = ctl.uiState();
+            boolean canPause = st == Logic.UiState.CONNECTED
+                    || st == Logic.UiState.RECONNECTING || st == Logic.UiState.BLOCKED
+                    || st == Logic.UiState.PAUSED;
+            pauseBtn.setAlpha(canPause ? 1f : 0.45f);
+        }
         ctl.notifyState();
     }
 
@@ -1477,7 +2211,9 @@ public final class MainActivity extends Activity {
         // CPU/battery; rebuild only when the list/active actually changes.
         StringBuilder sig = new StringBuilder(active == null ? "-" : active.id);
         for (ProfileStore.Profile pp : store.list())
-            sig.append('|').append(pp.id).append(pp.name).append(pp.country);
+            sig.append('|').append(pp.id).append(pp.name).append(pp.country)
+               .append(pp.favourite).append(pp.inPool).append(pp.order).append(pp.tag)
+               .append(Logic.configValue(pp.conf, "Endpoint"));
         if (sig.toString().equals(homeProfilesSig)
                 && homeProfiles.getChildCount() > 0) return;
         homeProfilesSig = sig.toString();
@@ -1497,9 +2233,12 @@ public final class MainActivity extends Activity {
     }
 
     private void renderProfileList(ProfileStore.Profile active) {
+        final int keepScroll = pageScrollView == null ? 0 : pageScrollView.getScrollY();
+        visibleProfileIds.clear();
         renderBatchBar();
         profileList.removeAllViews();
         pingViews.clear();
+        pingViewLists.clear();
         List<ProfileStore.Profile> all = store.list();
         if (all.isEmpty()) {
             profileList.addView(emptyState("No servers added",
@@ -1530,6 +2269,7 @@ public final class MainActivity extends Activity {
                     profileList.addView(tv("RECENT", 12, Ui.FAINT, true));
                     anyRecent = true;
                 }
+                if (!visibleProfileIds.contains(rp.id)) visibleProfileIds.add(rp.id);
                 profileList.addView(profileChip(rp,
                         active != null && active.id.equals(rp.id), true));
             }
@@ -1539,17 +2279,22 @@ public final class MainActivity extends Activity {
         for (ProfileStore.Profile p : ordered) {
             if (sortMode == 1 && !p.favourite) continue;
             if (!Logic.matchesSearch(p.name + " " + p.country + " " + p.tag, profileQuery)) continue;
+            if (!visibleProfileIds.contains(p.id)) visibleProfileIds.add(p.id);
             profileList.addView(profileChip(p, active != null && active.id.equals(p.id), true));
             shown++;
         }
         if (shown == 0) profileList.addView(emptyState(sortMode == 1 ? "No favourites yet" : "No match",
                 sortMode == 1 ? "Long-press a server and mark it favourite."
                 : "No server matches your search. Clear the search to see all."));
-        TextView hint = tv("Ping = reachability of the server endpoint from your "
-                + "current network (lower is better).", 12.5f, Ui.FAINT, false);
+        TextView hint = tv("Ping = TCP reachability to port 443 on the server "
+                + "host from your current network (not a WireGuard UDP ping; "
+                + "lower is better).", 12.5f, Ui.FAINT, false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(dp(4), dp(10), dp(4), 0);
         profileList.addView(hint, lp);
+        if (keepScroll > 0 && pageScrollView != null)
+            pageScrollView.post(() -> pageScrollView.scrollTo(0, keepScroll));
+        renderBatchBar(); // visible-count label now accurate
     }
 
     private void refreshUsage() {
@@ -1580,14 +2325,53 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Evaluate Wi-Fi rules right now after a trust/always change
+     *  (the monitor service also re-evaluates, but its SSID de-dupe can
+     *  skip a same-network rule change). Never fights timed pause or
+     *  explicit Disconnect-restore. */
+    private void evaluateWifiNow() {
+        WifiMonitorService.sync(this);
+        String ssid = WifiMonitorService.currentSsid(this);
+        if (ssid == null) return;
+        if (Logic.pauseRemainingMs(ctl.pauseUntilMs(),
+                System.currentTimeMillis()) > 0) return;
+        boolean desired = prefs.getBoolean("desired_connected", false);
+        boolean explicitlyOff = (prefs.getBoolean("kill_suspended", false) && !desired)
+                || ctl.autoSuppressed();
+        boolean always = settings.alwaysSsids().contains(ssid);
+        boolean trusted = !always && settings.trustedSsids().contains(ssid);
+        if (trusted && (ctl.isTunnelUp() || ctl.isConnecting() || desired)) {
+            ctl.pauseForTrustedWifi();
+            toast("Trusted Wi-Fi — VPN paused here");
+        } else if (!trusted && (always || settings.autoWifi())
+                && !explicitlyOff && !ctl.isTunnelUp() && !ctl.isBlocked()) {
+            ProfileStore.Profile ap = store.byId(store.activeId());
+            if (ap != null && VpnService.prepare(this) == null) {
+                toast(always ? "Always-protect Wi-Fi — connecting"
+                        : "Untrusted Wi-Fi — connecting");
+                connectProfile(ap);
+            }
+        } else if (!trusted && ctl.isTrustedPause() && desired && !explicitlyOff) {
+            ctl.resumeNow();
+            toast("No longer trusted — VPN resuming");
+        }
+        refresh();
+    }
     private void refreshWifiStatus() {
         if (wifiStatus == null) return;
         String ssid = WifiMonitorService.currentSsid(this);
         Set<String> trusted = settings.trustedSsids();
+        Set<String> always = settings.alwaysSsids();
+        String cls = ssid == null ? ""
+                : always.contains(ssid) ? " — always protect"
+                : trusted.contains(ssid) ? " — trusted (VPN pauses here)"
+                : " — untrusted";
         wifiStatus.setText("Current Wi-Fi: "
-                + (ssid == null ? "(unknown / not on Wi-Fi)" : ssid)
-                + "\nTrusted: " + (trusted.isEmpty() ? "(none)"
-                : AppSettings.joinSsids(trusted)));
+                + (ssid == null ? "(unknown / not on Wi-Fi)" : ssid + cls)
+                + "\nTrusted (" + trusted.size() + "): "
+                + (trusted.isEmpty() ? "(none)" : AppSettings.joinSsids(trusted))
+                + "\nAlways protect (" + always.size() + "): "
+                + (always.isEmpty() ? "(none)" : AppSettings.joinSsids(always)));
     }
 
     private void startPolling() {
@@ -1625,6 +2409,7 @@ public final class MainActivity extends Activity {
                             });
                         }
                     }
+                    ui.post(() -> { if (polling && !lockPending) refresh(); });
                     Thread.sleep(settings != null && settings.batterySaver() ? 3000 : 1000);
                 } catch (Exception ignored) { }
             }
@@ -1645,8 +2430,25 @@ public final class MainActivity extends Activity {
             TextView b = pillButton(homeActions, Logic.actionLabel(a), primary, v -> {
                 switch (a) {
                     case CONNECT: onConnectTap(); break;
-                    case RECONNECT: toast("Reconnecting…"); ctl.reconnectNow(); refresh(); break;
-                    case RESUME: ctl.resumeNow(); toast("Resuming VPN…"); refresh(); break;
+                    case RECONNECT: {
+                        ProfileStore.Profile ap = currentProfile();
+                        if (ap != null && requestVpnConsent(VPN_CONNECT, ap.id)) {
+                            toast("Allow the Android VPN permission to reconnect");
+                            break;
+                        }
+                        toast("Reconnecting…");
+                        if (ap != null) { store.setActive(ap.id); rememberRecent(ap.id); }
+                        ctl.reconnectNow(); refresh(); break;
+                    }
+                    case RESUME: {
+                        ProfileStore.Profile ap = store.byId(store.activeId());
+                        if (ap != null && requestVpnConsent(VPN_CONNECT, ap.id)) {
+                            toast("Allow the Android VPN permission to resume");
+                            break;
+                        }
+                        if (ap != null) rememberRecent(ap.id);
+                        ctl.resumeNow(); toast("Resuming VPN…"); refresh(); break;
+                    }
                     case PAUSE: pauseDialog(); break;
                     case DISCONNECT_RESTORE: confirmRestore(); break;
                 }
@@ -1680,10 +2482,8 @@ public final class MainActivity extends Activity {
             selectTab(1);
             return;
         }
-        Intent consent = VpnService.prepare(this);
-        if (consent != null) {
-            startActivityForResult(consent, REQ_VPN);
-            toast("Allow the Android VPN permission, then tap Connect again");
+        if (requestVpnConsent(VPN_CONNECT, active.id)) {
+            toast("Allow the Android VPN permission to connect");
             return;
         }
         if (!isBatteryExempt() && !prefs.getBoolean("battery_prompted", false)) {
@@ -1701,13 +2501,15 @@ public final class MainActivity extends Activity {
                 .show();
             return;
         }
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-                && !prefs.getBoolean("notif_prompted", false)) {
-            prefs.edit().putBoolean("notif_prompted", true).apply();
-            requestPermissions(new String[]{
-                    Manifest.permission.POST_NOTIFICATIONS}, 6);
+        if (notificationsBlocked()) {
+            if (!prefs.getBoolean("notif_prompted", false))
+                requestNotificationPermission(
+                        "The live status notification (with its "
+                        + "Disconnect \u2014 restore internet action)");
+            else
+                toast("Notifications blocked \u2014 the status/disconnect "
+                        + "notification will not show. Allow them in "
+                        + "Settings \u2192 Automation.");
         }
         doConnect(active);
     }
@@ -1759,19 +2561,23 @@ public final class MainActivity extends Activity {
 
     private void pingList(List<ProfileStore.Profile> all) {
         if (all.isEmpty()) { toast("No servers to ping"); return; }
-        toast("Pinging " + all.size() + " servers…");
+        if (pingInFlight) { toast("Ping already running…"); return; }
+        pingInFlight = true;
+        toast("Pinging " + all.size() + " servers (TCP reachability)…");
         // Parallel: sequential pinging with timeouts took 20s+ for 4 servers.
         java.util.concurrent.ExecutorService pool =
                 Executors.newFixedThreadPool(Math.max(1, Math.min(8, all.size())));
+        java.util.concurrent.atomic.AtomicInteger left =
+                new java.util.concurrent.atomic.AtomicInteger(all.size());
         for (ProfileStore.Profile p : all) pool.execute(() -> {
                 long ms = pingProfile(p);
                 savePing(p, ms);
                 ui.post(() -> {
-                    TextView v = pingViews.get(p.id);
-                    if (v != null) {
-                        v.setText(ms < 0 ? "no reply" : ms + " ms");
-                        v.setTextColor(ms < 0 ? Ui.DANGER
-                                : ms < 80 ? Ui.ACCENT : ms < 180 ? Ui.AMBER : Ui.DANGER);
+                    setPingViews(p.id, ms);
+                    if (left.decrementAndGet() == 0) {
+                        pingInFlight = false;
+                        profileListSig = "";
+                        refresh();
                     }
                 });
         });
@@ -1779,6 +2585,7 @@ public final class MainActivity extends Activity {
     }
 
     private void fastestServer(boolean fromHome) {
+        if (fastestInFlight) { toast("Already finding the fastest server…"); return; }
         List<ProfileStore.Profile> all = new ArrayList<>();
         for (ProfileStore.Profile p : store.list()) if (p.inPool) all.add(p);
         if (all.isEmpty()) {
@@ -1787,6 +2594,7 @@ public final class MainActivity extends Activity {
             selectTab(1);
             return;
         }
+        fastestInFlight = true;
         toast("Finding the fastest server…");
         BG.execute(() -> {
             java.util.concurrent.ConcurrentHashMap<String, Long> results =
@@ -1799,10 +2607,7 @@ public final class MainActivity extends Activity {
                 long ms = pingProfile(p);
                 savePing(p, ms);
                 results.put(p.id, ms);
-                ui.post(() -> {
-                    TextView v = pingViews.get(p.id);
-                    if (v != null) v.setText(ms < 0 ? "no reply" : ms + " ms");
-                });
+                ui.post(() -> setPingViews(p.id, ms));
                 latch.countDown();
             });
             pool.shutdown();
@@ -1819,20 +2624,34 @@ public final class MainActivity extends Activity {
             }
             ProfileStore.Profile chosen = best;
             long chosenMs = bestMs;
-            ui.post(() -> {
+            postUnlocked(() -> {
+                fastestInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
                 if (chosen == null) {
                     toast("No server replied — check your internet and try again");
                     return;
                 }
+                boolean same = chosen.id.equals(ctl.currentProfileId());
                 store.setActive(chosen.id);
+                rememberRecent(chosen.id);
                 AppLog.log(this, "Fastest server: " + chosen.name
                         + " (" + (chosenMs < 0 ? "nearest by distance" : chosenMs + " ms") + ")");
-                toast(chosenMs < 0
-                        ? "No server replied to ping — using nearest: " + chosen.name
-                        : "Fastest: " + chosen.name + " — " + chosenMs + " ms");
-                if (ctl.isTunnelUp() || ctl.isBlocked()) {
-                    toast("Switching to " + chosen.name + "…");
-                    ctl.connect(chosen);
+                if (same && ctl.isTunnelUp()) {
+                    toast("Already on the fastest server: " + chosen.name
+                            + (chosenMs < 0 ? "" : " — " + chosenMs + " ms"));
+                } else if (ctl.uiState() == Logic.UiState.PAUSED) {
+                    toast("Fastest is " + chosen.name
+                            + " — selected; VPN stays paused and will use it on resume");
+                } else {
+                    toast(chosenMs < 0
+                            ? "No server replied to ping — using nearest: " + chosen.name
+                            : "Fastest: " + chosen.name + " — " + chosenMs + " ms");
+                    if (ctl.isTunnelUp() || ctl.isBlocked()
+                            || ctl.uiState() == Logic.UiState.WARNING
+                            || ctl.uiState() == Logic.UiState.RECONNECTING) {
+                        toast("Switching to " + chosen.name + "…");
+                        connectProfile(chosen);
+                    }
                 }
                 if (fromHome) selectTab(0); else refresh();
             });
@@ -1843,29 +2662,91 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_LOCK) {
+            lockPromptInFlight = false;
             if (result != RESULT_OK) { finish(); return; }
             lockPending = false;
             lastUnlockMs = System.currentTimeMillis();
+            pausedAtMs = 0;
+            suppressLockOnce = true;
+            hideLockOverlay();
+            refresh(); startPolling();
+            if (dialogClosedByLock) {
+                dialogClosedByLock = false;
+                toast("A dialog was closed by the app lock for safety — "
+                        + "open it again if you still need it");
+            }
+            if (pendingIntentTab != null) {
+                applyIntentTab(pendingIntentTab); pendingIntentTab = null;
+            }
+            if (pendingKillTest) { pendingKillTest = false; applyKillTest(); }
+            drainDeferredUnlockActions();
+            if (deferredLaunchPrompts) runLaunchPrompts();
+            if (pendingWhatsNew) {
+                pendingWhatsNew = false;
+                whatsNewQueuedOrShowing = true;
+                ui.postDelayed(this::showWhatsNew, 600);
+            }
+            consumePendingShowUpdate();
+            resumePendingInstall(true);
             if (pendingConnect) {
                 pendingConnect = false;
                 ui.postDelayed(this::onConnectTap, 300);
             }
             return;
         }
+        if (prefs.getBoolean("app_lock", false) && !lockPending && lockDue())
+            lockPending = true;
+        if (lockPending) {
+            // Returning from picker/consent/camera while the lock is due:
+            // the result (import/connect) must not run behind/over the
+            // lock. Queue the exact result, replay after unlock.
+            final Intent data2 = data;
+            runWhenUnlocked(() -> onActivityResult(req, result, data2));
+            showLockOverlay(); maybeAppLock();
+            return;
+        }
         if (req == REQ_VPN) {
+            int purpose = vpnPurpose;
+            String pid = pendingProfileId;
+            vpnPurpose = VPN_NONE; pendingProfileId = null;
             if (result == RESULT_OK) {
-                toast("VPN permission allowed — connecting…");
-                ProfileStore.Profile ap = store.byId(store.activeId());
-                if (ap != null) doConnect(ap);
+                if (purpose == VPN_KILL) {
+                    // Arming only — never a surprise auto-connect.
+                    ctl.setKillSwitch(true);
+                    toast(killSwitchArmedText(true));
+                } else if (purpose == VPN_TEST) {
+                    toast("VPN permission allowed — reconnecting for the test");
+                    ksStep4();
+                } else if (purpose == VPN_CONNECT) {
+                    ProfileStore.Profile ap = pid == null
+                            ? store.byId(store.activeId()) : store.byId(pid);
+                    if (ap != null) { toast("VPN permission allowed — connecting…"); doConnect(ap); }
+                }
             } else {
-                toast("VPN permission denied — VPN cannot connect or block traffic");
-                refresh();
+                if (purpose == VPN_KILL) {
+                    if (killToggle != null) killToggle.setOn(ctl.killSwitchSetting(), false);
+                    toast("VPN permission denied — Kill Switch was NOT turned on");
+                } else if (purpose == VPN_TEST) {
+                    setKsResult("Step 4 stopped: VPN permission denied — "
+                            + "the test cannot reconnect without it.", Ui.DANGER);
+                    toast("VPN permission denied — test not reconnected");
+                } else {
+                    toast("VPN permission denied — VPN cannot connect or block traffic");
+                }
             }
+            refresh();
             return;
         }
         if (req == REQ_QR_CAM) {
-            if (result == RESULT_OK && qrCamUri != null) decodeQr(qrCamUri);
-            else toast("QR scan cancelled");
+            if (result == RESULT_OK && data != null && data.getExtras() != null
+                    && data.getExtras().get("data") instanceof Bitmap) {
+                decodeQrBitmap((Bitmap) data.getExtras().get("data"));
+            } else if (result == RESULT_OK && qrCamUri != null) {
+                decodeQr(qrCamUri);
+            } else {
+                deleteQrCamFile();
+                toast("QR scan cancelled");
+            }
             return;
         }
         if (result != RESULT_OK || data == null) return;
@@ -1909,21 +2790,31 @@ public final class MainActivity extends Activity {
     }
 
     private String readUriText(Uri uri) throws Exception {
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             BufferedReader r = new BufferedReader(
-                     new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) {
-                sb.append(line).append('\n');
-                if (sb.length() > 262144) throw new Exception("file too large");
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new Exception("could not open file");
+            java.io.ByteArrayOutputStream bos =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > MAX_IMPORT_CHARS)
+                    throw new Exception("file too large (max 256 KB)");
+                bos.write(buf, 0, n);
             }
-            return sb.toString();
+            return bos.toString(StandardCharsets.UTF_8.name());
         }
     }
 
-    private void readMultiple(List<Uri> uris) {
-        toast("Reading " + uris.size() + " file(s)…");
+    private void readMultiple(List<Uri> allUris) {
+        // Cap count up front: unlimited picks = unlimited reads/memory.
+        importDropped = Math.max(0, allUris.size() - MAX_IMPORT_FILES);
+        List<Uri> uris = allUris.size() > MAX_IMPORT_FILES
+                ? new ArrayList<>(allUris.subList(0, MAX_IMPORT_FILES))
+                : allUris;
+        toast("Reading " + uris.size() + " file(s)…"
+                + (importDropped > 0 ? " (" + importDropped
+                        + " over the 50-file limit not read)" : ""));
         BG.execute(() -> {
             List<String[]> items = new ArrayList<>(); // filename, conf or null, error
             for (Uri uri : uris) {
@@ -1933,7 +2824,7 @@ public final class MainActivity extends Activity {
                     items.add(new String[]{name, null, "could not read file"});
                 }
             }
-            ui.post(() -> multiImportPreview(items));
+            postUnlocked(() -> { if (!isFinishing() && !isDestroyed()) multiImportPreview(items); });
         });
     }
 
@@ -1949,16 +2840,9 @@ public final class MainActivity extends Activity {
 
     private void readText(Uri uri, TextCb cb) {
         BG.execute(() -> {
-            try (InputStream in = getContentResolver().openInputStream(uri);
-                 BufferedReader r = new BufferedReader(
-                         new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = r.readLine()) != null) {
-                    sb.append(line).append('\n');
-                    if (sb.length() > 262144) throw new Exception("file too large");
-                }
-                ui.post(() -> cb.onText(sb.toString()));
+            try {
+                String text = readUriText(uri);
+                postUnlocked(() -> { if (!isFinishing() && !isDestroyed()) cb.onText(text); });
             } catch (Exception e) {
                 ui.post(() -> toast("Could not read file: " + e.getMessage()));
             }
@@ -1991,9 +2875,34 @@ public final class MainActivity extends Activity {
                 BinaryBitmap bb = new BinaryBitmap(new HybridBinarizer(
                         new RGBLuminanceSource(w, h, pixels)));
                 String text = new MultiFormatReader().decode(bb).getText();
-                ui.post(() -> importConf(text));
+                postUnlocked(() -> { if (!isFinishing() && !isDestroyed()) importConf(text); });
             } catch (Exception e) {
                 ui.post(() -> toast("Could not read QR — use a clearer image or the .conf file"));
+            } finally {
+                if (bmp != null) bmp.recycle();
+                deleteQrCamFile(); // cache photo never lingers / no gallery copy
+            }
+        });
+    }
+    private void deleteQrCamFile() {
+        try { if (qrCamFile != null) qrCamFile.delete(); } catch (Exception ignored) { }
+        qrCamFile = null; qrCamUri = null;
+    }
+    /** Camera thumbnail -> cacheDir temp file -> decode -> delete. The
+     *  photo never enters the gallery (it holds a private key). */
+    private void decodeQrBitmap(Bitmap bmp) {
+        BG.execute(() -> {
+            try {
+                qrCamFile = new java.io.File(getCacheDir(),
+                        "qr-scan-" + System.currentTimeMillis() + ".jpg");
+                try (java.io.FileOutputStream out =
+                        new java.io.FileOutputStream(qrCamFile)) {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, out);
+                }
+                decodeQr(Uri.fromFile(qrCamFile));
+            } catch (Exception e) {
+                deleteQrCamFile();
+                ui.post(() -> toast("Could not read QR — use QR image import instead"));
             }
         });
     }
@@ -2007,16 +2916,22 @@ public final class MainActivity extends Activity {
         }
         CharSequence text = clip.getItemAt(0).coerceToText(this);
         if (text == null) { toast("Clipboard has no text config"); return; }
+        if (text.length() > MAX_IMPORT_CHARS) {
+            toast("Clipboard text is too large to be a config (max 256 KB)");
+            return;
+        }
         importConf(text.toString());
     }
 
     private void pasteDialog() {
         EditText input = styledInput("[Interface]\nPrivateKey = ...\n[Peer]\n...", "");
+        input.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(MAX_IMPORT_CHARS)});
         input.setMinLines(8);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         LinearLayout box = dialogBox();
         box.addView(input);
-        dialog().setTitle("Paste WireGuard config").setView(box)
+        dialog().setTitle("Paste WireGuard config").setView(scrollable(box))
                 .setPositiveButton("Import", (d, w) -> importConf(input.getText().toString()))
                 .setNegativeButton("Cancel", null).show();
     }
@@ -2036,8 +2951,48 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    /** After import while connected/blocked/paused: truthful choice —
+     *  switch now, or keep the current tunnel and just select for later. */
+    private void afterImport(ProfileStore.Profile p, boolean replacedCurrent) {
+        setGuideDone(8, true);
+        boolean busy = ctl.uiState() != Logic.UiState.OFF;
+        boolean isCurrent = p.id.equals(ctl.currentProfileId());
+        if (!busy) {
+            store.setActive(p.id);
+            toast("Profile added — tap the ring to connect");
+            selectTab(0);
+            return;
+        }
+        if (isCurrent && replacedCurrent) {
+            dialog().setTitle("Profile replaced")
+                    .setMessage("The running tunnel still uses the old config. "
+                            + "Reconnect to apply the new one?")
+                    .setPositiveButton("Reconnect now", (d, w) -> connectProfile(p))
+                    .setNegativeButton("Later", (d, w) -> refresh()).show();
+            return;
+        }
+        ProfileStore.Profile cur = store.byId(ctl.currentProfileId());
+        dialog().setTitle("Profile added")
+                .setMessage("You are currently "
+                        + stateLabel(ctl.uiState()).toLowerCase(Locale.US)
+                        + (cur == null ? "" : " via " + cur.name)
+                        + ". Switch to " + p.name + " now, or keep the "
+                        + "current connection and use " + p.name + " next time?")
+                .setPositiveButton("Switch now", (d, w) -> connectProfile(p))
+                .setNegativeButton("Keep current", (d, w) -> {
+                    store.setActive(p.id);
+                    toast("Kept current connection — " + p.name
+                            + " is selected for next connect");
+                    refresh();
+                }).show();
+    }
+
     /** Import preview: auto-detected server/country shown before saving. */
     private void importConf(String conf, String filename) {
+        if (conf == null || conf.length() > MAX_IMPORT_CHARS) {
+            toast("Config too large (max 256 KB) — not imported");
+            return;
+        }
         String problem = Logic.configProblem(conf);
         if (problem != null) {
             toast("Config problem: " + problem);
@@ -2089,30 +3044,28 @@ public final class MainActivity extends Activity {
         box.addView(tv("Profile name", 13, Ui.MUTED, true));
         box.addView(nameIn);
         box.addView(countryBtn);
-        AlertDialog.Builder b = dialog().setTitle("Import server").setView(box)
+        AlertDialog.Builder b = dialog().setTitle("Import server").setView(scrollable(box))
                 .setPositiveButton(dup == null ? "Save" : "Keep both", (d, w) -> {
                     try {
                         String nm = nameIn.getText().toString().trim();
                         ProfileStore.Profile p = store.add(
                                 nm.isEmpty() ? Logic.profileNameFor(deviceId(), det, filename) : nm,
                                 chosenCountry[0], conf);
-                        store.setActive(p.id);
                         AppLog.log(this, "Imported " + p.name
                                 + (det.known() ? " (detected " + det.country + ")" : " (unknown server)"));
-                        toast("Profile added — tap the ring to connect");
-                        selectTab(0);
+                        afterImport(p, false);
                     } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
                 })
                 .setNegativeButton("Cancel", null);
         if (dup != null) b.setNeutralButton("Replace existing", (d, w) -> {
             try {
-                dup.name = nameIn.getText().toString().trim();
+                String nm = nameIn.getText().toString().trim();
+                if (!nm.isEmpty()) dup.name = nm; // empty keeps existing name
                 dup.country = chosenCountry[0];
                 dup.conf = conf;
                 store.save(dup);
-                store.setActive(dup.id);
                 toast("Replaced \"" + dup.name + "\"");
-                selectTab(0);
+                afterImport(dup, true);
             } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
         });
         b.show();
@@ -2133,21 +3086,27 @@ public final class MainActivity extends Activity {
      * each auto-detected; duplicates/invalid marked honestly.
      * items: [filename, confOrNull, errorOrNull]
      */
-    private void multiImportPreview(List<String[]> items) {
+    private void multiImportPreview(List<String[]> allItems) {
+        if (allItems.size() > MAX_IMPORT_FILES)
+            importDropped += allItems.size() - MAX_IMPORT_FILES;
+        final List<String[]> items = allItems.size() > MAX_IMPORT_FILES
+                ? new ArrayList<>(allItems.subList(0, MAX_IMPORT_FILES))
+                : allItems;
         if (items.size() == 1 && items.get(0)[1] != null) {
             importConf(items.get(0)[1], items.get(0)[0]);
             return;
         }
-        List<String> labels = new ArrayList<>();
         java.util.Set<String> batchKeys = new java.util.HashSet<>();
         List<Logic.Detected> dets = new ArrayList<>();
         List<String> errors = new ArrayList<>();
+        List<String> countries = new ArrayList<>();
         boolean[] checked = new boolean[items.size()];
         for (int i = 0; i < items.size(); i++) {
             String name = items.get(i)[0], conf = items.get(i)[1], err = items.get(i)[2];
             Logic.Detected det = conf == null ? new Logic.Detected()
                     : Logic.detectServer(conf, name);
             dets.add(det);
+            countries.add(det.country);
             String problem = err;
             if (problem == null) problem = Logic.configProblem(conf);
             if (problem == null) {
@@ -2160,44 +3119,85 @@ public final class MainActivity extends Activity {
             if (problem == null && dup == null
                     && !batchKeys.add(Logic.duplicateKey(conf)))
                 problem = "duplicate inside this batch";
+            if (problem == null && dup != null)
+                problem = "already saved as \"" + dup.name + "\"";
             errors.add(problem);
-            checked[i] = problem == null && dup == null;
-            labels.add((det.known() ? det.country
+            checked[i] = problem == null;
+        }
+        LinearLayout box = dialogBox();
+        if (importDropped > 0) {
+            box.addView(tv("⚠ Only the first " + MAX_IMPORT_FILES
+                    + " files are shown; " + importDropped
+                    + " over the limit were not read. Import the rest "
+                    + "in a second batch.", 13.5f, Ui.AMBER, true));
+            importDropped = 0;
+        }
+        if (zipTruncated > 0) {
+            box.addView(tv("⚠ This ZIP had more than 50 .conf files — only "
+                    + "the first 50 are shown; " + zipTruncated
+                    + " were not read. Import the rest in a second ZIP.",
+                    13.5f, Ui.AMBER, true));
+            zipTruncated = 0;
+        }
+        for (int i = 0; i < items.size(); i++) {
+            final int idx = i;
+            String name = items.get(i)[0];
+            Logic.Detected det = dets.get(i);
+            String problem = errors.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(6), 0, dp(6));
+            CheckBox tick = new CheckBox(this);
+            tick.setChecked(checked[i]);
+            tick.setEnabled(problem == null); // invalid/duplicate cannot tick
+            tick.setContentDescription(name);
+            tick.setOnCheckedChangeListener((b, on) -> checked[idx] = on);
+            row.addView(tick);
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.addView(tv((det.known() ? det.country
                             + (det.serverLabel.isEmpty() ? "" : " · " + det.serverLabel)
-                            : "Unknown server")
-                    + "\n" + name
+                            : "Unknown server") + "\n" + name
                     + (det.endpoint.isEmpty() ? "" : "  •  " + det.endpoint)
-                    + (problem != null ? "\n✗ " + problem
-                       : dup != null ? "\nAlready saved as \"" + dup.name + "\" — tick to keep both"
-                       : ""));
+                    + (problem != null ? "\n✗ " + problem : ""),
+                    14, problem != null ? Ui.DANGER : Ui.TEXT, false));
+            if (!det.known() && problem == null) {
+                TextView pick = tv("Country: Unknown — tap to choose",
+                        13.5f, Ui.ACCENT, true);
+                pick.setPadding(0, dp(6), 0, dp(6));
+                pick.setClickable(true);
+                pick.setOnClickListener(v -> pickCountry(c -> {
+                    countries.set(idx, c);
+                    pick.setText("Country: " + c + " — tap to change");
+                }));
+                texts.addView(pick);
+            }
+            row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+            box.addView(row);
         }
         dialog().setTitle("Import " + items.size() + " files — tick servers to add")
-                .setMultiChoiceItems(labels.toArray(new String[0]), checked,
-                        (d, which, isChecked) -> checked[which] = isChecked)
+                .setView(scrollable(box))
                 .setPositiveButton("Import ticked", (d, w) -> {
                     int imported = 0, skipped = 0, failed = 0;
                     StringBuilder summary = new StringBuilder();
                     ProfileStore.Profile last = null;
                     for (int i = 0; i < items.size(); i++) {
                         String name = items.get(i)[0], conf = items.get(i)[1];
-                        if (!checked[i]) {
-                            skipped++;
+                        if (!checked[i] || errors.get(i) != null) {
+                            if (errors.get(i) != null && checked[i]) failed++;
+                            else skipped++;
                             summary.append("• ").append(name).append(" — skipped")
                                     .append(errors.get(i) != null
                                             ? " (" + errors.get(i) + ")" : "").append("\n");
                             continue;
                         }
-                        if (errors.get(i) != null) {
-                            failed++;
-                            summary.append("✗ ").append(name).append(" — ")
-                                    .append(errors.get(i)).append("\n");
-                            continue;
-                        }
                         try {
                             Logic.Detected det = dets.get(i);
-                            last = store.add(Logic.profileNameFor(deviceId(), det, name), det.country, conf);
+                            String nm = Logic.profileNameFor(deviceId(), det, name);
+                            last = store.add(nm, countries.get(i), conf);
                             imported++;
-                            summary.append("✓ ").append(Logic.profileNameFor(deviceId(), det, name))
+                            summary.append("✓ ").append(nm)
                                     .append(" (").append(name).append(")\n");
                         } catch (Exception e) {
                             failed++;
@@ -2205,8 +3205,14 @@ public final class MainActivity extends Activity {
                                     .append(" — save failed\n");
                         }
                     }
-                    if (last != null && store.byId(store.activeId()) == null)
+                    if (imported > 0) setGuideDone(8, true);
+                    boolean busy = ctl.uiState() != Logic.UiState.OFF;
+                    if (last != null && !busy
+                            && store.byId(store.activeId()) == null)
                         store.setActive(last.id);
+                    if (busy && imported > 0)
+                        summary.append("\nCurrent connection kept — imported "
+                                + "servers are ready for next connect.");
                     AppLog.log(this, "Multi-import: " + imported + " imported, "
                             + skipped + " skipped, " + failed + " failed");
                     dialog().setTitle("Import done: " + imported + " added, "
@@ -2227,6 +3233,27 @@ public final class MainActivity extends Activity {
         return out;
     }
 
+    /** Delete profiles truthfully: active/current deletion disconnects
+     *  and restores first (backend), then next server is auto-selected. */
+    private void deleteProfiles(List<ProfileStore.Profile> sel) {
+        boolean wasActive = false;
+        for (ProfileStore.Profile p : sel)
+            if (p.id.equals(store.activeId())
+                    || p.id.equals(ctl.currentProfileId())) wasActive = true;
+        int deleted = 0;
+        for (ProfileStore.Profile p : sel) if (ctl.deleteProfile(p)) deleted++;
+        selectedIds.clear();
+        List<ProfileStore.Profile> rest = store.list();
+        if (wasActive && !rest.isEmpty()) {
+            store.setActive(rest.get(0).id);
+            toast(deleted + " deleted — " + rest.get(0).name
+                    + " selected next (not connected)");
+        } else {
+            toast(deleted + " deleted");
+        }
+        profileListSig = ""; homeProfilesSig = "";
+        refresh();
+    }
     private void renderBatchBar() {
         if (batchBar == null) return;
         batchBar.removeAllViews();
@@ -2268,25 +3295,30 @@ public final class MainActivity extends Activity {
         r2.removeView(pool); r2.addView(pool, weight(1f, 10));
         TextView del = pillButton(r2, "Delete selected", false, v -> {
             if (sel.isEmpty()) { toast("Tick at least one server first"); return; }
+            boolean activeIn = false;
+            for (ProfileStore.Profile p : sel)
+                if (p.id.equals(store.activeId())
+                        || p.id.equals(ctl.currentProfileId())) activeIn = true;
             dialog().setTitle("Delete " + sel.size() + " servers?")
-                    .setMessage("Ticked profiles will be deleted from this phone.")
-                    .setPositiveButton("Delete", (d, w) -> {
-                        for (ProfileStore.Profile p : sel) {
-                            if (ctl.isTunnelUp() && p.id.equals(ctl.currentProfileId()))
-                                ctl.disconnectAndRestore();
-                            store.delete(p);
-                        }
-                        selectedIds.clear();
-                        toast(sel.size() + " deleted");
-                        refresh();
-                    })
+                    .setMessage("Ticked profiles will be deleted from this phone."
+                            + (activeIn ? "\n\nThe active/connected server is "
+                                + "included: the VPN will disconnect and "
+                                + "internet will be restored first, then the "
+                                + "next server is selected (not connected)." : ""))
+                    .setPositiveButton("Delete", (d, w) -> deleteProfiles(sel))
                     .setNegativeButton("Cancel", null).show();
         });
         del.setTextColor(Ui.DANGER);
         r2.removeView(del); r2.addView(del, weight(1f, 10));
-        TextView all = pillButton(card, "Select all / none", false, v -> {
-            if (selectedIds.size() == store.list().size()) selectedIds.clear();
-            else for (ProfileStore.Profile p : store.list()) selectedIds.add(p.id);
+        boolean allVisible = !visibleProfileIds.isEmpty()
+                && selectedIds.containsAll(visibleProfileIds);
+        TextView all = pillButton(card, allVisible
+                ? "Deselect visible (" + visibleProfileIds.size() + ")"
+                : "Select all visible (" + visibleProfileIds.size() + ")", false, v -> {
+            if (selectedIds.containsAll(visibleProfileIds)
+                    && !visibleProfileIds.isEmpty())
+                selectedIds.removeAll(visibleProfileIds);
+            else selectedIds.addAll(visibleProfileIds);
             refresh();
         });
         all.setTextColor(Ui.ACCENT);
@@ -2319,10 +3351,17 @@ public final class MainActivity extends Activity {
                 "Export as QR code", "Copy config (private key!)", "Delete"};
         dialog().setTitle(p.name).setItems(items, (d, which) -> {
             if (which == 0) {
-                store.setActive(p.id);
-                if ((ctl.isTunnelUp() || ctl.isBlocked())
-                        && !p.id.equals(ctl.currentProfileId())) ctl.connect(p);
-                refresh();
+                if (ctl.uiState() == Logic.UiState.PAUSED
+                        && !p.id.equals(ctl.currentProfileId())) {
+                    store.setActive(p.id); rememberRecent(p.id);
+                    toast(p.name + " selected — VPN stays paused and "
+                            + "will use it on resume");
+                    refresh();
+                } else if ((ctl.isTunnelUp() || ctl.isBlocked()
+                        || ctl.uiState() == Logic.UiState.WARNING
+                        || ctl.uiState() == Logic.UiState.RECONNECTING)
+                        && !p.id.equals(ctl.currentProfileId())) connectProfile(p);
+                else { store.setActive(p.id); rememberRecent(p.id); refresh(); }
             }
             else if (which == 1) { selectMode = true; selectedIds.add(p.id); selectTab(1); }
             else if (which == 2) { p.favourite = !p.favourite;
@@ -2338,15 +3377,22 @@ public final class MainActivity extends Activity {
             else if (which == 10) pingHistoryDialog(p);
             else if (which == 11) exportQr(p);
             else if (which == 12) copyConfig(p);
-            else dialog().setTitle("Delete profile?")
-                    .setMessage(p.name + " profile will be deleted.")
-                    .setPositiveButton("Delete", (dd, w) -> {
-                        if (ctl.isTunnelUp() && p.id.equals(ctl.currentProfileId()))
-                            ctl.disconnectAndRestore();
-                        store.delete(p);
-                        refresh();
-                    })
+            else {
+                boolean active = p.id.equals(store.activeId())
+                        || p.id.equals(ctl.currentProfileId());
+                boolean busy = ctl.uiState() != Logic.UiState.OFF;
+                dialog().setTitle("Delete profile?")
+                    .setMessage(p.name + " profile will be deleted."
+                            + (active && busy ? "\n\nThis is the active/"
+                                + "connected server: the VPN will disconnect "
+                                + "and internet will be restored first, then "
+                                + "the next server is selected (not connected)."
+                                : active ? "\n\nThe next server will be "
+                                + "selected automatically." : ""))
+                    .setPositiveButton("Delete", (dd, w) ->
+                            deleteProfiles(java.util.Collections.singletonList(p)))
                     .setNegativeButton("Cancel", null).show();
+            }
         }).show();
     }
 
@@ -2385,8 +3431,19 @@ public final class MainActivity extends Activity {
                     ClipboardManager cm = (ClipboardManager)
                             getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("WireGuard config", p.conf));
-                        toast("Config copied — clipboard auto-clears in 60 seconds");
+                        ClipData clip = ClipData.newPlainText(
+                                "WireGuard config (contains private key)", p.conf);
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            android.os.PersistableBundle extras =
+                                    new android.os.PersistableBundle();
+                            extras.putBoolean(
+                                    "android.content.extra.IS_SENSITIVE", true);
+                            clip.getDescription().setExtras(extras);
+                        }
+                        cm.setPrimaryClip(clip);
+                        toast("Config copied (marked sensitive) — paste it, then "
+                                + "clear your clipboard; auto-clear in 60s "
+                                + "only while this app stays open");
                         ui.postDelayed(() -> { try {
                             ClipData cur = cm.getPrimaryClip();
                             if (cur != null && cur.getItemCount() > 0
@@ -2410,7 +3467,7 @@ public final class MainActivity extends Activity {
         pick.setPadding(0, dp(8), 0, dp(8));
         pick.setOnClickListener(v -> pickCountry(countryIn::setText));
         box.addView(pick);
-        dialog().setTitle("Rename / country").setView(box)
+        dialog().setTitle("Rename / country").setView(scrollable(box))
                 .setPositiveButton("Save", (d, w) -> {
                     String nn = nameIn.getText().toString().trim();
                     if (!nn.isEmpty()) p.name = nn;
@@ -2424,16 +3481,41 @@ public final class MainActivity extends Activity {
         toast("Loading app list…");
         BG.execute(() -> {
             PackageManager pm = getPackageManager();
-            Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-            List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
             List<String> names = new ArrayList<>(), pkgs = new ArrayList<>();
-            for (ResolveInfo ri : apps) {
+            // Launcher apps PLUS every other app Android lets us see
+            // (non-launcher apps were silently dropped before, and
+            // saving then erased them from the profile).
+            Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo ri : pm.queryIntentActivities(main, 0)) {
                 String pkg = ri.activityInfo.packageName;
                 if (pkg.equals(getPackageName()) || pkgs.contains(pkg)) continue;
                 pkgs.add(pkg);
                 names.add(ri.loadLabel(pm).toString());
             }
-            // sort apps alphabetically for findability
+            try {
+                for (android.content.pm.ApplicationInfo ai
+                        : pm.getInstalledApplications(0)) {
+                    String pkg = ai.packageName;
+                    if (pkg == null || pkg.equals(getPackageName())
+                            || pkgs.contains(pkg)) continue;
+                    pkgs.add(pkg);
+                    CharSequence label = ai.loadLabel(pm);
+                    names.add(label == null ? pkg : label.toString());
+                }
+            } catch (Exception ignored) { }
+            // Existing split choices Android will not show us (package
+            // visibility) are kept as rows, ticked, never dropped on save.
+            List<String> existing0 = inverse ? Logic.includedApps(p.conf)
+                    : Logic.excludedApps(p.conf);
+            int hiddenKept = 0;
+            for (String pkg : existing0) {
+                if (pkg == null || pkg.isEmpty() || pkgs.contains(pkg))
+                    continue;
+                pkgs.add(pkg);
+                names.add(pkg + " (kept — not visible in app list)");
+                hiddenKept++;
+            }
+            final int hiddenKeptFinal = hiddenKept;
             List<Integer> order = new ArrayList<>();
             for (int i = 0; i < names.size(); i++) order.add(i);
             final List<String> names0 = names;
@@ -2441,32 +3523,133 @@ public final class MainActivity extends Activity {
             List<String> sNames = new ArrayList<>(), sPkgs = new ArrayList<>();
             for (int i : order) { sNames.add(names.get(i)); sPkgs.add(pkgs.get(i)); }
             names.clear(); names.addAll(sNames); pkgs.clear(); pkgs.addAll(sPkgs);
-            List<String> excluded = inverse ? Logic.includedApps(p.conf)
+            List<String> existing = inverse ? Logic.includedApps(p.conf)
                     : Logic.excludedApps(p.conf);
             boolean[] checked = new boolean[pkgs.size()];
-            for (int i = 0; i < pkgs.size(); i++) checked[i] = excluded.contains(pkgs.get(i));
-            ui.post(() -> dialog().setTitle(inverse ? "Only these apps use the VPN"
-                            : "Apps that bypass the VPN")
-                    .setMultiChoiceItems(names.toArray(new String[0]), checked,
-                            (d, which, isChecked) -> checked[which] = isChecked)
-                    .setPositiveButton("Save", (d, w) -> {
-                        List<String> sel = new ArrayList<>();
-                        for (int i = 0; i < pkgs.size(); i++)
-                            if (checked[i]) sel.add(pkgs.get(i));
-                        p.conf = inverse ? Logic.withIncludedApps(p.conf, sel)
-                                : Logic.withExcludedApps(p.conf, sel);
-                        try {
-                            Config.parse(new ByteArrayInputStream(
-                                    p.conf.getBytes(StandardCharsets.UTF_8)));
-                            store.save(p);
+            for (int i = 0; i < pkgs.size(); i++) checked[i] = existing.contains(pkgs.get(i));
+            postUnlocked(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                LinearLayout box = dialogBox();
+                box.addView(tv((inverse
+                        ? "Only ticked apps use the VPN; everything else bypasses it."
+                        : "Ticked apps bypass the VPN; everything else is protected.")
+                        + (hiddenKeptFinal > 0
+                                ? "\n" + hiddenKeptFinal + " saved app(s) are "
+                                        + "not visible to the app list "
+                                        + "(Android package visibility) — "
+                                        + "kept ticked at the end, untick to remove."
+                                : "\nAndroid may hide some apps from this "
+                                        + "list; saved choices are always kept."),
+                        13.5f, Ui.MUTED, false));
+                EditText search = styledInput("Search apps (name or package)", "");
+                search.setSingleLine(true);
+                box.addView(search);
+                LinearLayout listBox = new LinearLayout(this);
+                listBox.setOrientation(LinearLayout.VERTICAL);
+                box.addView(listBox);
+                Runnable render = () -> {
+                    listBox.removeAllViews();
+                    String q = search.getText().toString().trim()
+                            .toLowerCase(Locale.US);
+                    int shown = 0;
+                    for (int i = 0; i < pkgs.size(); i++) {
+                        if (!q.isEmpty() && !names.get(i).toLowerCase(Locale.US).contains(q)
+                                && !pkgs.get(i).toLowerCase(Locale.US).contains(q))
+                            continue;
+                        final int idx = i;
+                        LinearLayout row = new LinearLayout(this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setMinimumHeight(dp(52));
+                        CheckBox tick = new CheckBox(this);
+                        tick.setChecked(checked[idx]);
+                        tick.setContentDescription(names.get(idx));
+                        tick.setOnCheckedChangeListener((b, on) -> checked[idx] = on);
+                        row.addView(tick);
+                        LinearLayout texts = new LinearLayout(this);
+                        texts.setOrientation(LinearLayout.VERTICAL);
+                        texts.addView(tv(names.get(idx), 15, Ui.TEXT, true));
+                        texts.addView(tv(pkgs.get(idx), 12, Ui.FAINT, false));
+                        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+                        row.setClickable(true);
+                        row.setOnClickListener(v -> tick.setChecked(!tick.isChecked()));
+                        listBox.addView(row);
+                        shown++;
+                    }
+                    if (shown == 0)
+                        listBox.addView(tv("No app matches your search.",
+                                14, Ui.MUTED, false));
+                };
+                search.addTextChangedListener(new android.text.TextWatcher() {
+                    public void beforeTextChanged(CharSequence c,int a,int b,int d){}
+                    public void onTextChanged(CharSequence c,int a,int b,int d){ render.run(); }
+                    public void afterTextChanged(android.text.Editable e){}
+                });
+                render.run();
+                Runnable save = () -> {
+                    List<String> sel = new ArrayList<>();
+                    for (int i = 0; i < pkgs.size(); i++)
+                        if (checked[i]) sel.add(pkgs.get(i));
+                    p.conf = inverse ? Logic.withIncludedApps(p.conf, sel)
+                            : Logic.withExcludedApps(p.conf, sel);
+                    try {
+                        Config.parse(new ByteArrayInputStream(
+                                p.conf.getBytes(StandardCharsets.UTF_8)));
+                        store.save(p);
+                        boolean current = p.id.equals(ctl.currentProfileId())
+                                && (ctl.isTunnelUp() || ctl.isBlocked());
+                        if (current) {
+                            dialog().setTitle("Split tunnel saved")
+                                    .setMessage(sel.size() + (inverse
+                                            ? " apps will use the VPN."
+                                            : " apps excluded from VPN.")
+                                            + "\n\nThe running tunnel still uses "
+                                            + "the old list. Reconnect to apply?")
+                                    .setPositiveButton("Reconnect now",
+                                            (d, w) -> connectProfile(p))
+                                    .setNegativeButton("Later",
+                                            (d, w) -> refresh()).show();
+                        } else {
                             toast(sel.size() + (inverse
                                     ? " apps will use the VPN, others bypass. "
                                     : " apps excluded from VPN. ")
                                     + "Applies from the next connection.");
-                        } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
-                        refresh();
-                    })
-                    .setNegativeButton("Cancel", null).show());
+                            refresh();
+                        }
+                    } catch (Exception e) { toast("Save failed: " + e.getMessage()); }
+                };
+                AlertDialog dlg = dialog().setTitle(inverse
+                                ? "Only these apps use the VPN"
+                                : "Apps that bypass the VPN")
+                        .setView(scrollable(box))
+                        .setPositiveButton("Save", null)
+                        .setNegativeButton("Cancel", null).create();
+                dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+                        .setOnClickListener(v -> {
+                            int count = 0;
+                            for (boolean c : checked) if (c) count++;
+                            if (inverse && count == 0) {
+                                dialog().setTitle("No apps chosen")
+                                        .setMessage("With an empty list, NO app "
+                                                + "will use the VPN — you would "
+                                                + "not be protected at all. "
+                                                + "Save anyway, or go back and "
+                                                + "tick at least one app?")
+                                        .setPositiveButton("Save anyway — no protection",
+                                                (dd, w) -> { dlg.dismiss(); save.run(); })
+                                        .setNegativeButton("Go back", null).show();
+                            } else if (!inverse && count == pkgs.size() && count > 0) {
+                                dialog().setTitle("All apps excluded")
+                                        .setMessage("Every app would bypass the "
+                                                + "VPN — you would not be "
+                                                + "protected. Save anyway?")
+                                        .setPositiveButton("Save anyway",
+                                                (dd, w) -> { dlg.dismiss(); save.run(); })
+                                        .setNegativeButton("Go back", null).show();
+                            } else { dlg.dismiss(); save.run(); }
+                        }));
+                showTracked(dlg);
+            });
         });
     }
 
@@ -2501,6 +3684,7 @@ public final class MainActivity extends Activity {
         pillButton(c, "Copy profile name: " + deviceId(), true, v -> copyDeviceId());
     }
     private void openUrl(String url) {
+        if (lockPending) { runWhenUnlocked(() -> openUrl(url)); return; }
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
         catch (Exception e) { toast("Could not open browser: " + e.getMessage()); }
     }
@@ -2512,6 +3696,7 @@ public final class MainActivity extends Activity {
     private void protonGuide() { showGuide(); }
 
     private void playGuideVideo(int res, String title) {
+        if (lockPending) { runWhenUnlocked(() -> playGuideVideo(res, title)); return; }
         Intent i = new Intent(this, VideoActivity.class);
         i.putExtra(VideoActivity.EXTRA_RES, res);
         i.putExtra(VideoActivity.EXTRA_TITLE, title);
@@ -2532,7 +3717,15 @@ public final class MainActivity extends Activity {
     // serial order, live preview, back returns to Settings group.
     // Changes apply in place; the screen reopens itself after an
     // appearance rebuild so the user is never thrown out.
+    private void setUnderlyingBgPaused(boolean paused) {
+        if (rootFrame != null && rootFrame.getChildCount() > 0
+                && rootFrame.getChildAt(0) instanceof Ui.BgView)
+            ((Ui.BgView) rootFrame.getChildAt(0)).setPaused(paused);
+    }
     private void showSubScreen(String kind) {
+        if (lockPending && !buildingShell) {
+            runWhenUnlocked(() -> showSubScreen(kind)); return;
+        }
         if (rootFrame == null) return;
         if (subOverlay != null) hideSubScreen();
         subKind = kind;
@@ -2569,7 +3762,7 @@ public final class MainActivity extends Activity {
         back.setBackground(Ui.rounded(this, Ui.CARD2, 14));
         back.setClickable(true); back.setContentDescription("Back to Settings");
         Ui.addRipple(back, 14);
-        back.setOnClickListener(v -> { haptic(v); hideSubScreen(); });
+        back.setOnClickListener(v -> { haptic(v); Ui.pressFeedback(v); hideSubScreen(); });
         head.addView(back);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
@@ -2584,6 +3777,7 @@ public final class MainActivity extends Activity {
         if ("animation".equals(kind)) buildAnimationScreen(root, previewBox);
         else buildAppearanceScreen(root, previewBox);
         subOverlay = overlay;
+        setUnderlyingBgPaused(true);
         if (mainCol != null) mainCol.setVisibility(View.INVISIBLE);
         rootFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         if (subScroll > 0) { final int sy = subScroll; subScroll = 0;
@@ -2594,8 +3788,15 @@ public final class MainActivity extends Activity {
         if (subOverlay == null) return;
         View overlay = subOverlay;
         subOverlay = null; subKind = "";
-        if (rootFrame != null) rootFrame.removeView(overlay);
-        if (mainCol != null) mainCol.setVisibility(View.VISIBLE);
+        Ui.animateExit(overlay, Logic.MOTION_EXIT_MS, () -> {
+            if (rootFrame != null) rootFrame.removeView(overlay);
+            setUnderlyingBgPaused(false);
+            if (!lockPending && mainCol != null && subOverlay == null
+                    && guideOverlay == null)
+                mainCol.setVisibility(View.VISIBLE);
+        });
+        // Entry labels (Animation/Appearance names) refresh on return.
+        if (tab == 3) rebuildCurrentTabKeepingScroll();
         refresh();
     }
     private interface IntCb { void onValue(int v); }
@@ -2630,12 +3831,51 @@ public final class MainActivity extends Activity {
             "custom_surface", "custom_text"};
     private void savePreset() {
         try {
+            // Effective values for EVERY key, even ones never touched
+            // (absent pref = default, and the preset must capture it).
             org.json.JSONObject o = new org.json.JSONObject();
-            java.util.Map<String, ?> all = prefs.getAll();
-            for (String k : PRESET_KEYS) if (all.containsKey(k)) o.put(k, all.get(k));
+            o.put("theme", Math.max(0, Math.min(2, prefs.getInt("theme", 0))));
+            o.put("anim_style", settings.animStyle());
+            o.put("anim_speed", settings.animSpeed());
+            o.put("anim_stagger", settings.animStagger());
+            o.put("ui_style", settings.uiStyle());
+            o.put("accent_custom", settings.accentCustom());
+            o.put("corner_radius", settings.cornerRadius());
+            o.put("glass_opacity", settings.glassOpacity());
+            o.put("font_scale", settings.fontScale());
+            o.put("density", settings.density());
+            o.put("drift_speed", settings.driftSpeed());
+            o.put("press_effect", settings.pressEffect());
+            o.put("haptic_strength", settings.hapticStrength());
+            o.put("haptics", settings.haptics());
+            o.put("custom_duration", settings.customDuration());
+            o.put("custom_overshoot", settings.customOvershoot());
+            o.put("custom_stagger_ms", settings.customStaggerMs());
+            o.put("custom_direction", settings.customDirection());
+            o.put("custom_bg", settings.customBg());
+            o.put("custom_surface", settings.customSurface());
+            o.put("custom_text", settings.customText());
             prefs.edit().putString("my_preset", o.toString()).apply();
             toast("My preset saved — animation + appearance together");
         } catch (Exception e) { toast("Preset save failed"); }
+    }
+    private int clampPresetInt(String k, int v) {
+        switch (k) {
+            case "theme": return Math.max(0, Math.min(2, v));
+            case "anim_style": return Logic.clampAnimStyle(v);
+            case "ui_style": return Logic.clampUiStyle(v);
+            case "anim_speed": case "drift_speed": case "haptic_strength":
+                return Math.max(0, Math.min(2, v));
+            case "corner_radius": case "font_scale": case "press_effect":
+                return Math.max(0, Math.min(3, v));
+            case "density": return Math.max(0, Math.min(1, v));
+            case "glass_opacity": return v < 0 ? -1 : Math.max(60, Math.min(255, v));
+            case "custom_duration": return Logic.clampCustom(v, 50, 200);
+            case "custom_overshoot": return Logic.clampCustom(v, 0, 200);
+            case "custom_stagger_ms": return Logic.clampCustom(v, 0, 200);
+            case "custom_direction": return Logic.clampCustom(v, 0, 4);
+            default: return v; // colours: any ARGB
+        }
     }
     private void applyPreset() {
         String json = prefs.getString("my_preset", "");
@@ -2647,7 +3887,8 @@ public final class MainActivity extends Activity {
                 for (String k : PRESET_KEYS) if (o.has(k)) {
                     Object v = o.get(k);
                     if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
-                    else e.putInt(k, o.optInt(k, 0));
+                    else if (v instanceof Number)
+                        e.putInt(k, clampPresetInt(k, ((Number) v).intValue()));
                 }
                 e.apply();
                 Ui.reloadMotion(this);
@@ -2657,12 +3898,46 @@ public final class MainActivity extends Activity {
         });
     }
     private void presetRows(LinearLayout parent) {
+        parent.addView(tv("My preset — one shared preset, also on the "
+                + ("animation".equals(subKind) ? "Appearance" : "Animation")
+                + " screen (same preset, cross-linked).", 13, Ui.MUTED, false));
         pillButton(parent, "Save my preset (animation + appearance)", true,
                 v -> savePreset());
         pillButton(parent, "Apply my preset", false, v -> applyPreset());
     }
+    /** Collapsible preview header shared by Animation/Appearance. */
+    private LinearLayout previewCard(LinearLayout previewBox, String label) {
+        final boolean animScreen = "animation".equals(subKind);
+        boolean previewCollapsed = animScreen ? previewCollapsedAnim : previewCollapsedAppear;
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        TextView toggle = tv((previewCollapsed ? "Show preview ▸  " : "Hide preview ▾  ")
+                + label, 13.5f, Ui.ACCENT, true);
+        toggle.setPadding(dp(4), dp(8), dp(4), dp(2));
+        toggle.setClickable(true);
+        toggle.setMinimumHeight(dp(48));
+        toggle.setContentDescription((previewCollapsed ? "Show" : "Hide") + " preview");
+        Ui.addRipple(toggle, 12);
+        wrap.addView(toggle);
+        LinearLayout preview = card(wrap);
+        preview.setVisibility(previewCollapsed ? View.GONE : View.VISIBLE);
+        toggle.setOnClickListener(v -> {
+            haptic(v); Ui.pressFeedback(v);
+            if (animScreen) previewCollapsedAnim = !previewCollapsedAnim;
+            else previewCollapsedAppear = !previewCollapsedAppear;
+            boolean nowCollapsed = animScreen ? previewCollapsedAnim : previewCollapsedAppear;
+            preview.setVisibility(nowCollapsed ? View.GONE : View.VISIBLE);
+            toggle.setText((nowCollapsed ? "Show preview ▸  " : "Hide preview ▾  ")
+                    + label);
+        });
+        previewBox.addView(wrap);
+        return preview;
+    }
     private void colourPicker(String title, String key, int current) {
-        final int original = current;
+        // Pending value only: prefs are written on Apply/Style-default,
+        // never while sliding — Cancel (or lock/kill mid-picker) truly
+        // leaves the saved colour untouched.
+        final int[] pending = {current};
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(18), dp(10), dp(18), dp(8));
@@ -2672,10 +3947,24 @@ public final class MainActivity extends Activity {
         box.addView(sample, new LinearLayout.LayoutParams(-1, -2));
         float[] hsv = {160f, 0.6f, 0.5f};
         if (current != 0) android.graphics.Color.colorToHSV(current, hsv);
+        TextView warn = tv("", 13, Ui.AMBER, true);
         Runnable paint = () -> {
-            int c = prefs.getInt(key, 0);
-            sample.setBackground(Ui.rounded(this, c != 0 ? c : Ui.CARD2, 14));
-            sample.setTextColor(Logic.onAccentFor(c != 0 ? c : Ui.CARD2));
+            int c = pending[0];
+            int bg = c != 0 ? c : Ui.CARD2;
+            sample.setBackground(Ui.rounded(this, bg, 14));
+            sample.setTextColor(Logic.onAccentFor(bg));
+            // Contrast guard: text on this colour must stay readable.
+            int against = "custom_text".equals(key) ? Ui.BG : Ui.TEXT;
+            double ratio = c == 0 ? 99 : Logic.contrastRatio(c, against);
+            warn.setText(ratio < 3.0
+                    ? "⚠ Low contrast (" + String.format(Locale.US, "%.1f", ratio)
+                            + ":1) — text may be hard to read. "
+                            + "Style default below resets it any time."
+                    : ratio < 4.5
+                    ? "Contrast " + String.format(Locale.US, "%.1f", ratio)
+                            + ":1 — readable for large text, weak for small text."
+                    : "");
+            warn.setVisibility(ratio < 4.5 ? View.VISIBLE : View.GONE);
         };
         String[] labels = {"Hue", "Saturation", "Brightness"};
         int[] maxes = {360, 100, 100};
@@ -2690,8 +3979,7 @@ public final class MainActivity extends Activity {
                 @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
                     if (!user) return;
                     hsv[idx] = idx == 0 ? p : p / 100f;
-                    prefs.edit().putInt(key,
-                            Logic.hsvToArgb(hsv[0], hsv[1], hsv[2])).apply();
+                    pending[0] = Logic.hsvToArgb(hsv[0], hsv[1], hsv[2]);
                     paint.run();
                 }
                 @Override public void onStartTrackingTouch(SeekBar sb) { }
@@ -2699,30 +3987,43 @@ public final class MainActivity extends Activity {
             });
             box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         }
-        AlertDialog d = dialog().setTitle(title).setView(box)
-                .setPositiveButton("Apply everywhere", (dd, w) -> applyAppearanceInPlace())
+        box.addView(warn);
+        AlertDialog d = dialog().setTitle(title).setView(scrollable(box))
+                .setPositiveButton("Apply everywhere", null)
                 .setNeutralButton("Style default", (dd, w) -> {
                     prefs.edit().putInt(key, 0).apply(); applyAppearanceInPlace();
                 })
-                .setNegativeButton("Cancel", (dd, w) ->
-                        prefs.edit().putInt(key, original).apply()).create();
-        d.setOnCancelListener(dd -> prefs.edit().putInt(key, original).apply());
-        d.show();
+                .setNegativeButton("Cancel", null).create();
+        d.setOnShowListener(dd -> d.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    int c = pending[0];
+                    int against = "custom_text".equals(key) ? Ui.BG : Ui.TEXT;
+                    if (c != 0 && Logic.contrastRatio(c, against) < 2.0) {
+                        toast("Too low contrast — text would be unreadable. "
+                                + "Adjust it, or use Style default to reset.");
+                        return; // guard: dialog stays open, reset reachable
+                    }
+                    prefs.edit().putInt(key, pending[0]).apply();
+                    d.dismiss();
+                    applyAppearanceInPlace();
+                }));
+        showTracked(d);
         paint.run();
     }
 
     private void buildAnimationScreen(LinearLayout root, LinearLayout previewBox) {
-        LinearLayout preview = card(previewBox);
+        LinearLayout preview = previewCard(previewBox, "animation preview (not buttons)");
         preview.setGravity(Gravity.CENTER_HORIZONTAL);
+        preview.setPadding(dp(14), dp(10), dp(14), dp(10));
         Ui.LogoView pvLogo = new Ui.LogoView(this);
-        preview.addView(pvLogo, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        preview.addView(pvLogo, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout[] pvCards = new LinearLayout[3];
         for (int i = 0; i < 3; i++) {
             pvCards[i] = new LinearLayout(this);
             pvCards[i].setOrientation(LinearLayout.HORIZONTAL);
             pvCards[i].setGravity(Gravity.CENTER_VERTICAL);
             pvCards[i].setBackground(Ui.glassCard(this));
-            pvCards[i].setPadding(dp(12), dp(10), dp(12), dp(10));
+            pvCards[i].setPadding(dp(10), dp(7), dp(10), dp(7));
             String[] pvText = Logic.PREVIEW_CARDS;
             int[] pvIcons = {Ui.IconView.GLOBE, Ui.IconView.GAUGE, Ui.IconView.SHIELD};
             pvCards[i].addView(new Ui.IconView(this, pvIcons[i], Ui.ACCENT),
@@ -2747,7 +4048,9 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < 3; i++)
                 Ui.animateEnter(pvCards[i], Logic.MOTION_ENTER_MS,
                         Logic.animStaggers(st) && settings.animStagger()
-                                ? Logic.staggerDelayMs(i + 1) : 0, 1);
+                                ? Math.round(settings.customStaggerMs() * (i + 1)
+                                        * Logic.animSpeedFactor(settings.animSpeed()))
+                                : 0, 1);
         });
         pillButton(preview, "Replay preview", false, v -> replay.run());
 
@@ -2827,6 +4130,10 @@ public final class MainActivity extends Activity {
             settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
             settings.setAnimSpeed(1); settings.setPressEffect(0);
             settings.setAnimStagger(true); settings.setDriftSpeed(1);
+            // Custom animation values reset too — no leftovers.
+            settings.setCustomDuration(100); settings.setCustomOvershoot(100);
+            settings.setCustomStaggerMs(45); settings.setCustomDirection(0);
+            settings.setHaptics(true); settings.setHapticStrength(1);
             Ui.reloadMotion(this);
             toast("Animation reset — Smooth");
             applyAppearanceInPlace();
@@ -2856,10 +4163,12 @@ public final class MainActivity extends Activity {
         previewBox.post(replay); // auto-play once visible on open
     }
     private void buildAppearanceScreen(LinearLayout root, LinearLayout previewBox) {
-        LinearLayout preview = card(previewBox);
-        preview.addView(tv("Aegis VPN", 18, Ui.TEXT, true));
+        LinearLayout preview = previewCard(previewBox, "appearance preview (not buttons)");
+        preview.setPadding(dp(14), dp(10), dp(14), dp(10));
+        preview.addView(tv("Aegis VPN — preview", 16, Ui.TEXT, true));
         preview.addView(tv("Connected · Singapore · 42 ms", 13, Ui.MUTED, false));
-        TextView pvBtn = tv("Pause VPN", 15, Ui.ON_ACCENT, true);
+        TextView pvBtn = tv("Pause VPN (preview)", 15, Ui.ON_ACCENT, true);
+        pvBtn.setClickable(false);
         pvBtn.setGravity(Gravity.CENTER);
         pvBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
         pvBtn.setBackground(Ui.gradientPill(this, Ui.ACCENT2, Ui.ACCENT, 14));
@@ -2869,7 +4178,7 @@ public final class MainActivity extends Activity {
         if (Ui.animOn(this)) Ui.animateEnter(preview, Logic.MOTION_ENTER_MS, 0, 1);
         sectionTitle(root, "COLOUR & UI STYLE");
         LinearLayout look = card(root);
-        String[] themes = {"System (premium dark default)", "Dark", "Light"};
+        String[] themes = {"System (follow phone)", "Dark", "Light"};
         int themeIdx = Math.max(0, Math.min(2, prefs.getInt("theme", 0)));
         pillButton(look, "Theme: " + themes[themeIdx], true, v ->
                 dialog().setTitle("Theme")
@@ -2915,25 +4224,27 @@ public final class MainActivity extends Activity {
         pillButton(colours, "Text colour"
                 + (settings.customText() != 0 ? " (custom)" : " (style default)"),
                 false, v -> colourPicker("Text colour", "custom_text", settings.customText()));
-        pillButton(colours, "Accent colour: " + accentLabel(), false,
-                v -> showAccentPicker());
-        divider(colours);
-        presetRows(colours);
-        divider(shape);
-        pillButton(shape, "Reset appearance — Aegis default", false, v -> safeAppearance(() -> {
-            settings.setUiStyle(Logic.DEFAULT_UI_STYLE);
-            settings.setAccentCustom(0);
-            settings.setCornerRadius(1);
-            settings.setGlassOpacity(-1);
-            settings.setFontScale(1);
-            settings.setDensity(0);
-            settings.setCustomBg(0); settings.setCustomSurface(0); settings.setCustomText(0);
-            toast("Appearance reset — Aegis");
+        pillButton(colours, "Reset custom colours", false, v -> safeAppearance(() -> {
+            settings.setCustomBg(0); settings.setCustomSurface(0);
+            settings.setCustomText(0); settings.setAccentCustom(0);
+            toast("Custom colours reset — style defaults");
             applyAppearanceInPlace();
         }));
+        divider(colours);
+        presetRows(colours);
+        // Reset is LAST on the screen, after every option it resets.
+        sectionTitle(root, "RESET");
+        LinearLayout resetCard = card(root);
+        pillButton(resetCard, "Reset appearance — Aegis default", false,
+                v -> safeAppearance(() -> {
+                    resetAppearanceFull(false);
+                    toast("Appearance reset — Aegis");
+                    applyAppearanceInPlace();
+                }));
     }
 
     private void showGuide() {
+        if (lockPending) { runWhenUnlocked(this::showGuide); return; }
         if (guideOverlay != null || rootFrame == null) return;
         FrameLayout overlay = new FrameLayout(this);
         // v1.9.1: sub-screen fully replaces the tab screen — opaque base,
@@ -2957,7 +4268,7 @@ public final class MainActivity extends Activity {
         back.setClickable(true);
         back.setContentDescription("Back");
         Ui.addRipple(back, 14);
-        back.setOnClickListener(v -> { haptic(v); hideGuide(); });
+        back.setOnClickListener(v -> { haptic(v); Ui.pressFeedback(v); hideGuide(); });
         head.addView(back);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
@@ -3006,6 +4317,7 @@ public final class MainActivity extends Activity {
         root.addView(foot, flp);
 
         guideOverlay = overlay;
+        setUnderlyingBgPaused(true);
         if (mainCol != null) mainCol.setVisibility(View.INVISIBLE);
         rootFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         renderGuideSteps();
@@ -3018,8 +4330,11 @@ public final class MainActivity extends Activity {
         guideOverlay = null;
         guideStepsBox = null;
         Ui.animateExit(overlay, Logic.MOTION_EXIT_MS, () -> {
-            rootFrame.removeView(overlay);
-            if (mainCol != null && guideOverlay == null) mainCol.setVisibility(View.VISIBLE);
+            if (rootFrame != null) rootFrame.removeView(overlay);
+            setUnderlyingBgPaused(false);
+            if (!lockPending && mainCol != null && guideOverlay == null
+                    && subOverlay == null)
+                mainCol.setVisibility(View.VISIBLE);
         });
     }
 
@@ -3123,11 +4438,11 @@ public final class MainActivity extends Activity {
         switch (step) {
             case 0:
                 openUrl("https://account.protonvpn.com");
-                setGuideDone(step, true);
+                toast("After creating/signing in, tap the step number to tick it");
                 break;
             case 1:
                 openUrl("https://account.protonvpn.com/downloads");
-                setGuideDone(step, true);
+                toast("After opening WireGuard configuration, tap the step number to tick it");
                 break;
             case 2:
                 guideInfo(step, "Free config, not Standard",
@@ -3143,7 +4458,7 @@ public final class MainActivity extends Activity {
                         ClipData.newPlainText("device id", deviceId()));
                 copyDeviceId();
                 openUrl("https://account.protonvpn.com/downloads");
-                setGuideDone(step, true);
+                toast("Name the config " + deviceId() + ", then tap the step number to tick it");
                 break;
             }
             case 4:
@@ -3174,31 +4489,28 @@ public final class MainActivity extends Activity {
             case 7:
                 try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
                 catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
-                setGuideDone(step, true);
+                toast("After disconnecting other VPNs, tap the step number to tick it");
                 break;
             case 8:
                 hideGuide();
                 selectTab(1);
-                pickFiles();
-                setGuideDone(step, true);
+                pickFiles(); // ticked automatically only after a real import
                 break;
             case 9:
                 hideGuide();
                 selectTab(0);
-                if (ctl.isTunnelUp()) checkIp();
-                else onConnectTap();
-                setGuideDone(step, true);
+                if (ctl.isTunnelUp()) checkIp(); // ticks on verified VPN IP
+                else { onConnectTap(); toast("Connect, then Check my IP — the step ticks when the VPN IP is verified"); }
                 break;
             case 10:
                 hideGuide();
                 selectTab(2);
-                toast("Kill Switch Test is at the top — Step 1, 2, then BLOCKED");
-                setGuideDone(step, true);
+                toast("Kill Switch Test is at the top — the step ticks only when it shows BLOCKED");
                 break;
             case 11:
                 try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
                 catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
-                setGuideDone(step, true);
+                toast("Turn Always-on + Block ON — the step ticks itself when both are on");
                 break;
             default:
                 guideInfo(step, "Delete it, keep it yours",
@@ -3214,136 +4526,271 @@ public final class MainActivity extends Activity {
 
 
     // ---------------- checks & tests ----------------
+    private void setKsResult(String text, int color) {
+        storedKs = text; storedKsColor = color;
+        if (ksResult != null) { ksResult.setText(text); ksResult.setTextColor(color); }
+    }
+    private boolean isSplitConfig(ProfileStore.Profile p) {
+        if (p == null) return false;
+        String allowed = Logic.configValue(p.conf, "AllowedIPs");
+        return (allowed != null && !allowed.contains("0.0.0.0/0"))
+                || Logic.configValue(p.conf, "ExcludedApplications") != null
+                || Logic.configValue(p.conf, "IncludedApplications") != null;
+    }
+    /** End-state honesty for IP/leak/speed: a result measured across a
+     *  state/profile change must not be labelled with the end state. */
+    private String changedDuringNote(Logic.UiState start, String startProfileId) {
+        Logic.UiState now = ctl.uiState();
+        String nowId = ctl.currentProfileId();
+        boolean changed = now != start
+                || (startProfileId == null ? nowId != null
+                        : !startProfileId.equals(nowId));
+        return changed
+                ? "\n⚠ VPN state changed during this check ("
+                        + stateLabel(start) + " → " + stateLabel(now)
+                        + ") — this result may be from before the change. "
+                        + "Run it again for a current answer."
+                : "";
+    }
     private void checkIp() {
-        // Always runs — connected, paused, blocked or off. The label
-        // says whose IP it is; direct IP while off is never a "leak".
-        Logic.UiState state = ctl.uiState();
-        ipValue.setText("Checking…");
-        ipSub.setText(Logic.ipStateLabel(state, true));
+        if (ipInFlight) { toast("IP check already running…"); return; }
+        ipInFlight = true;
+        final int gen = ++ipGen;
+        final Logic.UiState state = ctl.uiState();
+        final String startProfileId = ctl.currentProfileId();
+        if (ipValue != null) {
+            ipValue.setText("Checking…");
+            ipSub.setText(Logic.ipStateLabel(state, true));
+        }
         BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
-            ui.post(() -> {
+            postUnlocked(() -> {
+                if (gen != ipGen) return;
+                ipInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
                 Logic.UiState now = ctl.uiState();
+                String changed = changedDuringNote(state, startProfileId);
                 if (info.error != null || info.ip.isEmpty()) {
-                    ipValue.setText(now == Logic.UiState.BLOCKED
-                            ? "Blocked — no IP visible" : "IP check failed");
-                    ipSub.setText(Logic.ipStateLabel(now, false)
-                            + (info.error == null ? "" : " (" + info.error + ")"));
+                    storedIpValue = state == Logic.UiState.BLOCKED
+                            && changed.isEmpty()
+                            ? "Blocked — no IP visible" : "IP check failed";
+                    storedIpSub = Logic.ipStateLabel(state, false)
+                            + (info.error == null ? "" : " (" + info.error + ")")
+                            + changed;
                 } else {
-                    ipValue.setText(info.ip);
-                    ipSub.setText(Logic.ipStateLabel(now, true) + "\n"
+                    storedIpValue = info.ip;
+                    storedIpSub = Logic.ipStateLabel(state, true) + "\n"
                             + (info.country.isEmpty() ? "Location unknown" : info.country)
                             + (info.city.isEmpty() ? "" : " (" + info.city + ")")
-                            + (info.org.isEmpty() ? "" : "  •  " + info.org));
-                    if (now == Logic.UiState.CONNECTED)
+                            + (info.org.isEmpty() ? "" : "  •  " + info.org)
+                            + changed;
+                    if (changed.isEmpty()
+                            && now == Logic.UiState.CONNECTED) {
                         maybeAutoLabelCountry(info.country);
+                        ProfileStore.Profile cur = store.byId(ctl.currentProfileId());
+                        if (cur != null && (cur.country.isEmpty()
+                                || cur.country.equalsIgnoreCase(info.country)))
+                            setGuideDone(9, true);
+                    }
+                }
+                if (ipValue != null) {
+                    ipValue.setText(storedIpValue);
+                    ipSub.setText(storedIpSub);
                 }
             });
         });
     }
 
     private void ksStep1() {
-        if (!ctl.isTunnelUp()) {
-            ksResult.setTextColor(Ui.DANGER);
-            ksResult.setText("VPN is not connected. Go to Home, tap the ring first.");
+        if (ksInFlight) { toast("Kill Switch Test already running…"); return; }
+        if (!ctl.isTunnelUp() || ctl.health() != VpnController.HEALTH_CONNECTED) {
+            setKsResult("VPN is not connected yet (health must be Connected). "
+                    + "Go to Home, tap the ring, wait for Connected, then Step 1.",
+                    Ui.DANGER);
             return;
         }
-        ksResult.setTextColor(Ui.MUTED);
-        ksResult.setText("Step 1: checking public IP…");
+        ProfileStore.Profile cur = store.byId(ctl.currentProfileId());
+        if (isSplitConfig(cur)) {
+            setKsResult("⚠ Split-tunnel profile: some traffic bypasses the VPN "
+                    + "by design, so this test cannot prove full protection. "
+                    + "Use a full-tunnel profile (AllowedIPs 0.0.0.0/0, no "
+                    + "excluded/included apps) for the proof.", Ui.AMBER);
+            return;
+        }
+        ksInFlight = true;
+        final int gen = ++ksGen;
+        setKsResult("Step 1: checking public IP…", Ui.MUTED);
         BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
-            ui.post(() -> {
-                if (info.error != null) {
-                    ksResult.setTextColor(Ui.DANGER);
-                    ksResult.setText("Step 1 failed: " + info.error);
-                } else {
-                    ksResult.setTextColor(Ui.ACCENT);
-                    ksResult.setText("Step 1 ✓ Public IP: " + info.ip + " — " + info.country
-                            + (info.city.isEmpty() ? "" : " (" + info.city + ")")
-                            + "\nThis is the VPN server's IP, not yours. Now Step 2.");
-                    AppLog.log(this, "Kill switch test step 1: VPN IP confirmed ("
-                            + info.country + ")");
-                    maybeAutoLabelCountry(info.country);
+            postUnlocked(() -> {
+                if (gen != ksGen) return;
+                ksInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (info.error != null || info.ip.isEmpty()) {
+                    setKsResult("Step 1 failed: " + info.error, Ui.DANGER);
+                    return;
                 }
+                if (ctl.uiState() != Logic.UiState.CONNECTED
+                        || (cur != null
+                                && !cur.id.equals(ctl.currentProfileId()))) {
+                    setKsResult("Step 1 inconclusive: VPN state changed "
+                            + "during the check (now "
+                            + stateLabel(ctl.uiState())
+                            + ") — reconnect, wait for Connected, run "
+                            + "Step 1 again. This IP (" + info.ip
+                            + ") is not proof.", Ui.AMBER);
+                    return;
+                }
+                String serverCountry = cur == null ? "" : cur.country;
+                if (!serverCountry.isEmpty()
+                        && !serverCountry.equalsIgnoreCase(info.country)) {
+                    setKsResult("⚠ Step 1 mismatch: public IP country is "
+                            + info.country + " but the current server is "
+                            + serverCountry + " (" + info.ip + "). Traffic may "
+                            + "be leaking or the server label is wrong — do NOT "
+                            + "trust protection yet. Check the profile/country, "
+                            + "then run Step 1 again.", Ui.DANGER);
+                    AppLog.log(this, "Kill switch test step 1: country mismatch");
+                    return;
+                }
+                setKsResult("Step 1 ✓ Public IP: " + info.ip + " — " + info.country
+                        + (info.city.isEmpty() ? "" : " (" + info.city + ")")
+                        + (serverCountry.isEmpty()
+                            ? "\nServer country was unknown, so this confirms a "
+                                    + "VPN IP but not the expected country."
+                            : "\nMatches your " + serverCountry
+                                    + " server — this is the VPN IP, not yours.")
+                        + " Now Step 2.", Ui.ACCENT);
+                AppLog.log(this, "Kill switch test step 1: VPN IP confirmed ("
+                        + info.country + ")");
+                maybeAutoLabelCountry(info.country);
+                setGuideDone(9, true);
             });
         });
     }
 
     private void ksStep2() {
+        if (ksInFlight) { toast("Kill Switch Test already running…"); return; }
         if (!ctl.isKillSwitchOn()) {
-            ksResult.setTextColor(Ui.DANGER);
-            ksResult.setText("Kill Switch is OFF. Turn it ON on Home first — "
-                    + "the test only proves protection when it is armed.");
+            setKsResult(ctl.killSwitchSetting()
+                    ? "Kill Switch is set ON but not armed right now ("
+                            + killSwitchArmedText(false) + "). Connect first, "
+                            + "then run the test."
+                    : "Kill Switch is OFF. Turn it ON on Home first — "
+                            + "the test only proves protection when it is armed.",
+                    Ui.DANGER);
             return;
         }
         if (!ctl.isTunnelUp()) {
-            ksResult.setTextColor(Ui.DANGER);
-            ksResult.setText("VPN is not connected. Connect, run Step 1, then Step 2.");
+            setKsResult("VPN is not connected. Connect, run Step 1, then Step 2.",
+                    Ui.DANGER);
             return;
         }
-        ksResult.setTextColor(Ui.MUTED);
-        ksResult.setText("Step 2: simulating sudden drop…\nStep 3: trying to reach the internet…");
+        ksInFlight = true;
+        final int gen = ++ksGen;
+        setKsResult("Step 2: simulating sudden drop…\nStep 3: trying to reach the internet…",
+                Ui.MUTED);
         AppLog.log(this, "Kill switch test: simulating drop");
         ctl.simulateDrop();
         BG.execute(() -> {
             try { Thread.sleep(2500); } catch (InterruptedException ignored) { }
+            boolean blockedBefore = ctl.isBlocked();
             NetCheck.IpInfo info = NetCheck.publicIp();
             long ping = NetCheck.pingMs();
-            ui.post(() -> {
-                if (info.error != null && ping < 0) {
-                    ksResult.setTextColor(Ui.ACCENT);
-                    ksResult.setText("Step 3 ✓ BLOCKED — no internet, real IP hidden.\n"
+            boolean blockedAfter = ctl.isBlocked();
+            boolean tunnelUp = ctl.isTunnelUp();
+            postUnlocked(() -> {
+                if (gen != ksGen) return;
+                ksInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                boolean probesFailed = info.error != null && ping < 0;
+                if (blockedBefore && blockedAfter && !tunnelUp && probesFailed) {
+                    setKsResult("Step 3 ✓ BLOCKED — Kill Switch blackhole is "
+                            + "active and no internet got through, real IP hidden.\n"
                             + "The IP check failed exactly as it must (" + info.error + ").\n"
-                            + "Your real IP was never exposed. Now Step 4.");
+                            + "Now Step 4.", Ui.ACCENT);
                     AppLog.log(this, "Kill switch test PASSED: traffic blocked after drop");
-                } else {
-                    ksResult.setTextColor(Ui.DANGER);
-                    ksResult.setText("⚠ LEAK WARNING: internet still works after the drop!"
+                    setGuideDone(10, true);
+                } else if (!probesFailed) {
+                    setKsResult("⚠ LEAK WARNING: internet still works after the drop!"
                             + (info.ip.isEmpty() ? "" : "\nVisible IP: " + info.ip
                             + " (" + info.country + ")")
                             + "\nTurn ON Android Settings → VPN → Aegis VPN → "
-                            + "\"Block connections without VPN\" and test again.");
+                            + "\"Block connections without VPN\" and test again.",
+                            Ui.DANGER);
                     AppLog.log(this, "Kill switch test FAILED: internet reachable after drop");
+                } else {
+                    // Internet down but blackhole not proven active (e.g.
+                    // Wi-Fi itself dropped): inconclusive, never a pass.
+                    setKsResult("Step 3 inconclusive: internet did not answer, "
+                            + "but the Kill Switch block was not confirmed active"
+                            + (tunnelUp ? " (tunnel came back up)" : "")
+                            + ". That is NOT proof — check your connection, "
+                            + "reconnect, and run the test again.", Ui.AMBER);
+                    AppLog.log(this, "Kill switch test inconclusive: block not confirmed");
                 }
                 refresh();
             });
         });
     }
 
-    private void ksStep4() {
-        ProfileStore.Profile p = store.byId(store.activeId());
+    private void ksStep4() { ksStep4Attempt(0); }
+    private void ksStep4Attempt(int attempt) {
+        ProfileStore.Profile p = currentProfile();
         if (p == null) { toast("No profile selected"); return; }
-        if (VpnService.prepare(this) != null) {
-            toast("Allow the Android VPN permission on Home first");
+        if (requestVpnConsent(VPN_TEST, p.id)) {
+            setKsResult("Step 4: allow the Android VPN permission to reconnect…",
+                    Ui.MUTED);
             return;
         }
-        ksResult.setTextColor(Ui.MUTED);
-        ksResult.setText("Step 4: reconnecting…");
-        ctl.connect(p);
+        if (attempt == 0) {
+            setKsResult("Step 4: reconnecting…", Ui.MUTED);
+            store.setActive(p.id);
+            rememberRecent(p.id);
+            ctl.connect(p);
+        }
         ui.postDelayed(() -> {
-            ksResult.setTextColor(ctl.isTunnelUp() ? Ui.ACCENT : Ui.DANGER);
-            ksResult.setText(ctl.isTunnelUp()
-                    ? "Step 4 ✓ Reconnected. Kill switch test complete."
-                    : "Reconnecting… check Home. "
-                      + (ctl.lastError() == null ? "" : ctl.lastError()));
+            if (isFinishing() || isDestroyed()) return;
+            if (ctl.health() == VpnController.HEALTH_CONNECTED) {
+                setKsResult("Step 4 ✓ Reconnected and healthy. "
+                        + "Kill switch test complete.", Ui.ACCENT);
+            } else if (attempt < 6) {
+                setKsResult("Step 4: reconnecting… waiting for a healthy "
+                        + "handshake (" + (attempt + 1) + "/7)", Ui.MUTED);
+                ksStep4Attempt(attempt + 1);
+            } else {
+                setKsResult("Step 4 not healthy yet — check Home. "
+                        + (ctl.lastError() == null ? "" : ctl.lastError()), Ui.DANGER);
+            }
             refresh();
-        }, 4000);
+        }, 2500);
     }
 
     private void leakCheck() {
-        leakResult.setText("Checking…");
+        if (leakInFlight) { toast("Leak check already running…"); return; }
+        leakInFlight = true;
+        final int gen = ++leakGen;
+        storedLeak = "Checking…";
+        if (leakResult != null) leakResult.setText(storedLeak);
+        final Logic.UiState startState = ctl.uiState();
+        final String startProfileId = ctl.currentProfileId();
+        final ProfileStore.Profile startProfile =
+                startState == Logic.UiState.OFF
+                        ? store.byId(store.activeId()) : currentProfile();
         BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             String dns = NetCheck.dnsResolver();
-            ProfileStore.Profile p = store.byId(store.activeId());
+            ProfileStore.Profile p = startProfile;
             String confDns = p == null ? null
                     : Logic.configValue(settings.applyTo(p.conf), "DNS");
-            ui.post(() -> {
+            postUnlocked(() -> {
+                if (gen != leakGen) return;
+                leakInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
                 StringBuilder sb = new StringBuilder();
-                Logic.UiState st = ctl.uiState();
-                sb.append("VPN: ").append(st == Logic.UiState.CONNECTED ? "Connected ✓"
-                        : st == Logic.UiState.BLOCKED ? "Blocked by kill switch"
-                        : st == Logic.UiState.PAUSED ? "Paused" : "Off");
+                Logic.UiState st = startState;
+                sb.append("VPN (at check start): ").append(stateLabel(st))
+                        .append(st == Logic.UiState.CONNECTED ? " ✓" : "");
                 if (info.error != null || info.ip.isEmpty())
                     sb.append("\nPublic IP: none visible. ")
                       .append(Logic.ipStateLabel(st, false))
@@ -3353,13 +4800,22 @@ public final class MainActivity extends Activity {
                         .append(info.city.isEmpty() ? "" : " (" + info.city + ")")
                         .append(info.org.isEmpty() ? "" : "\nNetwork: " + info.org)
                         .append("\n").append(Logic.ipStateLabel(st, true))
-                        .append(st == Logic.UiState.CONNECTED
-                                ? "" : "\nNot a leak: the VPN is not connected, "
-                                  + "so your direct IP is expected here.");
+                        .append(st == Logic.UiState.OFF
+                                || st == Logic.UiState.PAUSED
+                                ? "\nNot a leak: the VPN was "
+                                        + stateLabel(st).toLowerCase(Locale.US)
+                                        + ", so your direct IP is expected here."
+                                : st == Logic.UiState.CONNECTED ? ""
+                                : "\n⚠ Treat this IP as unprotected in this state.");
                 sb.append("\n").append(dns);
-                if (confDns != null) sb.append("\nConfigured DNS: ").append(confDns);
+                if (confDns != null) sb.append("\nEffective DNS (")
+                        .append(st == Logic.UiState.CONNECTED
+                                ? "current profile" : "next connect")
+                        .append("): ").append(confDns);
                 sb.append("\nIPv6 block: ").append(settings.blockIpv6() ? "ON" : "OFF");
-                leakResult.setText(sb.toString());
+                sb.append(changedDuringNote(startState, startProfileId));
+                storedLeak = sb.toString();
+                if (leakResult != null) leakResult.setText(storedLeak);
                 AppLog.log(this, "Leak check done ("
                         + (info.ip.isEmpty() ? "IP check failed" : info.country) + ")");
             });
@@ -3367,21 +4823,41 @@ public final class MainActivity extends Activity {
     }
 
     private void speedTest() {
-        speedResult.setText("Testing ping, then downloading ~10 MB…");
+        if (speedInFlight) { toast("Speed test already running…"); return; }
+        speedInFlight = true;
+        final int gen = ++speedGen;
+        storedSpeed = "Testing ping, then downloading ~10 MB…";
+        if (speedResult != null) speedResult.setText(storedSpeed);
+        final Logic.UiState startState = ctl.uiState();
+        final String startProfileId = ctl.currentProfileId();
+        final ProfileStore.Profile startProfile = currentProfile();
         BG.execute(() -> {
             long ping = NetCheck.pingMs();
             double mbps = NetCheck.downloadMbps(10_000_000);
-            ui.post(() -> {
-                speedResult.setText(
+            postUnlocked(() -> {
+                if (gen != speedGen) return;
+                speedInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                String changed = changedDuringNote(startState, startProfileId);
+                storedSpeed = (
                         "Ping (HTTPS): " + (ping < 0 ? "failed — no internet?" : ping + " ms")
                         + "\nDownload: " + (mbps < 0 ? "failed — no internet?"
                                 : String.format(Locale.US, "%.1f Mbps", mbps))
-                        + "\nMeasured " + (ctl.isTunnelUp() ? "through the VPN."
-                                : "without VPN (direct connection)."));
+                        + "\nMeasured while " + stateLabel(startState)
+                        + (startState == Logic.UiState.CONNECTED
+                                && startProfile != null
+                                ? " via " + startProfile.name + "."
+                                : startState == Logic.UiState.OFF
+                                || startState == Logic.UiState.PAUSED
+                                ? " (direct connection, no VPN)."
+                                : " — not a clean VPN or direct measurement.")
+                        + changed);
+                if (speedResult != null) speedResult.setText(storedSpeed);
                 String rec = new SimpleDateFormat("dd MMM HH:mm", Locale.US).format(new Date())
                         + "  •  " + (ping < 0 ? "ping failed" : ping + " ms") + "  •  "
                         + (mbps < 0 ? "download failed" : String.format(Locale.US, "%.1f Mbps", mbps))
-                        + (ctl.isTunnelUp() ? "  •  via VPN" : "  •  direct");
+                        + "  •  " + stateLabel(startState)
+                        + (changed.isEmpty() ? "" : " (state changed)");
                 String hist = prefs.getString("speed_history", "");
                 prefs.edit().putString("speed_history",
                         (rec + "\n" + (hist == null ? "" : hist)).substring(0,
@@ -3408,22 +4884,66 @@ public final class MainActivity extends Activity {
 
     // ---------------- v1.3 additions ----------------
     private void haptic(View v) {
-        if (settings == null || !settings.haptics()) return;
-        int strength = settings.hapticStrength(); // 0 light, 1 normal, 2 strong
-        if (strength == 2) {
-            android.os.Vibrator vib = (android.os.Vibrator)
-                    getSystemService(VIBRATOR_SERVICE);
-            if (vib != null && vib.hasVibrator()) {
-                vib.vibrate(android.os.VibrationEffect.createOneShot(28,
-                        android.os.VibrationEffect.DEFAULT_AMPLITUDE));
-                return;
+        // Strong uses Vibrator.vibrate(), which needs the VIBRATE
+        // permission (manifest): without it Android throws
+        // SecurityException and the tap crashes the app. Guard every
+        // path and fall back to view haptics (no permission needed).
+        try {
+            if (settings == null || !settings.haptics()) return;
+            int strength = settings.hapticStrength(); // 0 light, 1 normal, 2 strong
+            if (strength == 2
+                    && checkSelfPermission(Manifest.permission.VIBRATE)
+                            == PackageManager.PERMISSION_GRANTED) {
+                android.os.Vibrator vib = (android.os.Vibrator)
+                        getSystemService(VIBRATOR_SERVICE);
+                if (vib != null && vib.hasVibrator()) {
+                    vib.vibrate(android.os.VibrationEffect.createOneShot(28,
+                            android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                    return;
+                }
             }
-        }
-        v.performHapticFeedback(strength == 0
-                ? android.view.HapticFeedbackConstants.CLOCK_TICK
-                : android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            if (v != null) v.performHapticFeedback(strength == 0
+                    ? android.view.HapticFeedbackConstants.CLOCK_TICK
+                    : strength == 2
+                    ? android.view.HapticFeedbackConstants.LONG_PRESS
+                    : android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        } catch (Throwable ignored) { /* haptics must never crash a tap */ }
+    }
+    /** Truthful Kill Switch wording: setting ON is not the same as
+     *  armed/blocking now (suspended while explicitly disconnected,
+     *  not blocking while paused). */
+    private String killSwitchArmedText(boolean justTurnedOn) {
+        if (!ctl.killSwitchSetting()) return "Kill Switch OFF";
+        if (ctl.isBlocked())
+            return "Kill Switch ON — blocking traffic now (fail-closed)";
+        if (ctl.isTunnelUp())
+            return "Kill Switch ON — armed; if the VPN drops, traffic blocks";
+        if (ctl.uiState() == Logic.UiState.PAUSED)
+            return "Kill Switch ON — but NOT blocking while paused; "
+                    + "it arms again on resume";
+        if (!ctl.isKillSwitchOn())
+            return "Kill Switch will arm on next connect — internet stays "
+                    + "unblocked while disconnected (not fail-closed yet)";
+        return justTurnedOn
+                ? "Kill Switch ON — armed for the wanted connection"
+                : "Kill Switch on";
+    }
+    private String killSwitchChipText() {
+        if (ctl.uiState() == Logic.UiState.WARNING)
+            return "Kill Switch WARNING";
+        if (!ctl.killSwitchSetting()) return "Kill Switch off";
+        if (ctl.isBlocked()) return "Kill Switch blocking";
+        if (ctl.uiState() == Logic.UiState.PAUSED)
+            return "Kill Switch on (paused)";
+        if (!ctl.isKillSwitchOn()) return "Kill Switch arms on connect";
+        return "Kill Switch on";
     }
     private void moveProfile(ProfileStore.Profile p, int dir) {
+        if (prefs.getInt("server_sort", 0) != 0) {
+            prefs.edit().putInt("server_sort", 0).apply();
+            toast("Manual order lives in All — switched sort to All so you "
+                    + "can see the move");
+        }
         List<ProfileStore.Profile> all = store.list();
         for (int i = 0; i < all.size(); i++) { all.get(i).order = i * 10;
             try { store.save(all.get(i)); } catch (Exception ignored) { } }
@@ -3434,15 +4954,51 @@ public final class MainActivity extends Activity {
         ProfileStore.Profile a = all.get(idx), b = all.get(swap);
         int t = a.order; a.order = b.order; b.order = t;
         try { store.save(a); store.save(b); } catch (Exception e) { toast(e.getMessage()); }
-        refresh();
+        profileListSig = ""; homeProfilesSig = "";
+        if (tab == 1) rebuildCurrentTabKeepingScroll(); else refresh();
     }
     private void pauseDialog() {
-        dialog().setTitle("Pause VPN")
-            .setMessage("While paused your real IP is visible and Kill Switch does NOT block traffic. VPN resumes automatically.")
-            .setItems(new String[]{"Pause 5 minutes","Pause 15 minutes",
-                    "Pause 30 minutes","Pause 60 minutes","Custom minutes…"}, (d, w) -> {
+        Logic.UiState st = ctl.uiState();
+        if (st == Logic.UiState.OFF || st == Logic.UiState.WARNING) {
+            toast(st == Logic.UiState.WARNING
+                    ? "Kill Switch warning — reconnect or disconnect-restore first"
+                    : "VPN is off — connect first, then pause");
+            return;
+        }
+        boolean paused = st == Logic.UiState.PAUSED;
+        long left = Logic.pauseRemainingMs(ctl.pauseUntilMs(),
+                System.currentTimeMillis());
+        String[] items = paused
+                ? new String[]{"Resume VPN now","Pause 5 minutes",
+                        "Pause 15 minutes","Pause 30 minutes",
+                        "Pause 60 minutes","Custom minutes…"}
+                : new String[]{"Pause 5 minutes","Pause 15 minutes",
+                        "Pause 30 minutes","Pause 60 minutes","Custom minutes…"};
+        dialog().setTitle(paused ? "VPN paused" : "Pause VPN")
+            .setMessage(paused && left <= 0
+                    ? "Paused on trusted Wi-Fi — your real IP is visible "
+                            + "here and Kill Switch does NOT block traffic. "
+                            + "It resumes when you leave this network, or "
+                            + "resume now / set a timed pause below."
+                    : paused
+                    ? "Paused — resumes in " + formatCountdown(left)
+                            + ". Your real IP is visible and Kill Switch "
+                            + "does NOT block traffic while paused."
+                    : "While paused your real IP is visible and Kill Switch "
+                            + "does NOT block traffic. VPN resumes automatically.")
+            .setItems(items, (d, w) -> {
+                if (paused && w == 0) {
+                    ProfileStore.Profile ap = store.byId(store.activeId());
+                    if (ap != null && requestVpnConsent(VPN_CONNECT, ap.id)) {
+                        toast("Allow the Android VPN permission to resume");
+                        return;
+                    }
+                    ctl.resumeNow(); toast("Resuming VPN…"); refresh();
+                    return;
+                }
+                if (paused) w--;
                 if (w == 4) {
-                    numberDialog("Pause for how many minutes? (1-1440)", 45, val -> {
+                    numberDialog("Pause for how many minutes?", 45, 1, 1440, val -> {
                         int mins = Math.max(1, Math.min(1440, val));
                         ctl.pauseTimed(mins);
                         toast("VPN paused " + mins + " min — real IP visible while paused");
@@ -3459,14 +5015,22 @@ public final class MainActivity extends Activity {
     private void customDnsDialog(TextView btn) {
         EditText in = styledInput("e.g. 1.1.1.1, 1.0.0.1 (empty = preset)", settings.customDns());
         LinearLayout box = dialogBox(); box.addView(in);
-        dialog().setTitle("Custom DNS").setView(box)
-            .setPositiveButton("Save", (d, w) -> {
-                String v = in.getText().toString().trim();
-                if (!v.isEmpty() && !Logic.validDnsList(v)) { toast("Invalid DNS — use IPv4 addresses separated by commas"); return; }
-                settings.setCustomDns(v);
-                btn.setText("Custom DNS: " + (v.isEmpty() ? "off" : v));
-                toast("Custom DNS saved — applies on next connect");
-            }).setNegativeButton("Cancel", null).show();
+        AlertDialog dlg = dialog().setTitle("Custom DNS").setView(scrollable(box))
+            .setPositiveButton("Save", null)
+            .setNegativeButton("Cancel", null).create();
+        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String val = in.getText().toString().trim();
+                    if (!val.isEmpty() && !Logic.validDnsList(val)) {
+                        toast("Invalid DNS — use IPv4 addresses separated by commas");
+                        return; // dialog stays open for correction
+                    }
+                    settings.setCustomDns(val);
+                    syncDnsButtons();
+                    toast("Custom DNS saved — applies on next connect");
+                    dlg.dismiss();
+                }));
+        showTracked(dlg);
     }
     private String lockTimeoutLabel() {
         int m = settings.appLockTimeoutMin();
@@ -3482,37 +5046,54 @@ public final class MainActivity extends Activity {
         }).show();
     }
     private void shareText(String title, String text) {
+        if (lockPending) { runWhenUnlocked(() -> shareText(title, text)); return; }
         Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, text);
         try { startActivity(Intent.createChooser(i, title)); }
         catch (Exception e) { toast("Could not share: " + e.getMessage()); }
     }
     private void fullReport() {
-        leakResult.setText("Building full privacy report…");
+        if (reportInFlight) { toast("Privacy report already running…"); return; }
+        reportInFlight = true;
+        storedLeak = "Building full privacy report…";
+        if (leakResult != null) leakResult.setText(storedLeak);
+        final Logic.UiState startState = ctl.uiState();
+        final String startProfileId = ctl.currentProfileId();
         BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             String dns = NetCheck.dnsResolver();
             long ping = NetCheck.pingMs();
             String report = "Aegis VPN privacy report (v" + VERSION + ")\n"
-                + "VPN: " + (ctl.isTunnelUp() ? "Connected" : ctl.isBlocked() ? "Blocked by Kill Switch" : "Off") + "\n"
-                + "Kill Switch: " + (ctl.isKillSwitchOn() ? "ON" : "OFF")
+                + "VPN (at report start): " + stateLabel(startState) + "\n"
+                + killSwitchArmedText(false)
                 + "  •  Always-on: " + (ctl.isAlwaysOn() ? "ON" : "OFF")
                 + "  •  Block without VPN: " + (ctl.isLockdown() ? "ON" : "OFF") + "\n"
                 + "Public IP: " + (info.error != null || info.ip.isEmpty()
-                        ? "none visible — " + Logic.ipStateLabel(ctl.uiState(), false)
+                        ? "none visible — " + Logic.ipStateLabel(startState, false)
                         : info.ip + " — " + info.country + " — "
-                          + Logic.ipStateLabel(ctl.uiState(), true)) + "\n"
+                          + Logic.ipStateLabel(startState, true)) + "\n"
                 + dns + "\nIPv6 block: " + (settings.blockIpv6() ? "ON" : "OFF")
                 + "\nPing: " + (ping < 0 ? "failed" : ping + " ms")
                 + "\nHandshake: " + (ctl.handshakeAgeSec() < 0 ? "none" : ctl.handshakeAgeSec() + "s ago")
                 + "\nNo private keys in this report.";
-            ui.post(() -> { leakResult.setText(report); shareText("Aegis VPN privacy report", report); });
+            postUnlocked(() -> {
+                reportInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                String full = report
+                        + changedDuringNote(startState, startProfileId);
+                storedLeak = full;
+                if (leakResult != null) leakResult.setText(full);
+                shareText("Aegis VPN privacy report", full);
+            });
         });
     }
     private void speedHistory() {
         String h = prefs.getString("speed_history", "");
+        TextView histTv = tv(h == null || h.isEmpty()
+                ? "No speed tests yet — run one first." : h, 14, Ui.TEXT, false);
+        histTv.setPadding(dp(22), dp(12), dp(22), dp(12));
         dialog().setTitle("Speed test history")
-            .setMessage(h == null || h.isEmpty() ? "No speed tests yet — run one first." : h)
+            .setView(scrollable(histTv))
             .setPositiveButton("Close", null)
             .setNeutralButton("Clear", (d, w) -> { prefs.edit().remove("speed_history").apply(); toast("Cleared"); })
             .show();
@@ -3574,14 +5155,131 @@ public final class MainActivity extends Activity {
             + ",\"custom_text\":" + settings.customText()
             + ",\"my_preset\":\"" + prefs.getString("my_preset", "")
                     .replace("\\", "").replace("\"", "\\\"") + "\""
-            + ",\"killswitch\":" + ctl.isKillSwitchOn() + "}";
+            + ",\"app_lock\":" + prefs.getBoolean("app_lock", false)
+            + ",\"app_lock_timeout\":" + settings.appLockTimeoutMin()
+            + ",\"screenshot_protect\":" + settings.screenshotProtect()
+            + ",\"all_day_mode\":" + settings.allDayMode()
+            + ",\"status_notification\":"
+                    + prefs.getBoolean("status_notification", true)
+            + ",\"trusted_ssids\":" + ssidJsonArray(settings.trustedSsids())
+            + ",\"always_ssids\":" + ssidJsonArray(settings.alwaysSsids())
+            + ",\"killswitch\":" + ctl.killSwitchSetting() + "}";
+    }
+    private String ssidJsonArray(Set<String> ssids) {
+        org.json.JSONArray a = new org.json.JSONArray();
+        for (String x : ssids) a.put(x);
+        return a.toString();
     }
     private void exportBackup() {
         shareText("Aegis VPN settings backup (no private keys)", settingsBackupJson());
         toast("Settings backup ready to share/save — contains no private keys or profiles");
     }
+    private Boolean boolField(org.json.JSONObject o, String key,
+                              List<String> skipped) {
+        if (!o.has(key)) return null;
+        Object v = o.opt(key);
+        if (v instanceof Boolean) return (Boolean) v;
+        skipped.add(key + " (not true/false)");
+        return null;
+    }
+    private Integer intField(org.json.JSONObject o, String key,
+                             List<String> skipped) {
+        if (!o.has(key)) return null;
+        Object v = o.opt(key);
+        if (v instanceof Number) return ((Number) v).intValue();
+        skipped.add(key + " (not a number)");
+        return null;
+    }
+    /** Sensitive / clearing changes a backup would make, vs current. */
+    private List<String> backupWarnings(org.json.JSONObject o) {
+        List<String> w = new ArrayList<>();
+        List<String> ignored = new ArrayList<>();
+        Object[][] sens = {
+            {"killswitch", ctl.killSwitchSetting(), "Kill Switch"},
+            {"app_lock", prefs.getBoolean("app_lock", false), "App lock"},
+            {"screenshot_protect", settings.screenshotProtect(),
+                    "Screenshot protection"},
+            {"block_ipv6", settings.blockIpv6(), "Block IPv6 leaks"},
+            {"lan_bypass", settings.lanBypass(), "LAN bypass"},
+            {"auto_wifi", settings.autoWifi(), "Auto-connect on Wi-Fi"},
+            {"auto_mobile", settings.autoMobile(), "Auto-connect on mobile"},
+            {"start_on_boot", settings.startOnBoot(), "Start on boot"},
+            {"all_day_mode", settings.allDayMode(), "All-day mode"},
+            {"status_notification",
+                    prefs.getBoolean("status_notification", true),
+                    "Status notification"},
+            {"update_notifications", UpdateChecker.notificationsOn(this),
+                    "Update notifications"},
+            {"data_limit_pause", settings.dataLimitPause(),
+                    "Auto-pause at data limit"},
+        };
+        for (Object[] row : sens) {
+            Boolean v = boolField(o, (String) row[0], ignored);
+            boolean cur = (Boolean) row[1];
+            if (v != null && v != cur)
+                w.add(row[2] + ": " + (cur ? "ON" : "OFF") + " → "
+                        + (v ? "ON" : "OFF"));
+        }
+        Integer tmo = intField(o, "app_lock_timeout", ignored);
+        if (tmo != null && tmo != settings.appLockTimeoutMin())
+            w.add("App lock timeout: " + settings.appLockTimeoutMin()
+                    + " → " + tmo + " min"
+                    + (tmo > settings.appLockTimeoutMin()
+                            ? " (lock stays open longer)" : ""));
+        if (o.has("custom_dns")) {
+            String cd = o.optString("custom_dns", "");
+            if (!cd.equals(settings.customDns()))
+                w.add(cd.isEmpty() ? "Custom DNS will be CLEARED"
+                        : "Custom DNS will change to " + cd);
+        }
+        if (o.has("trusted_ssids")) {
+            Set<String> next = ssidsFromJson(o.optJSONArray("trusted_ssids"));
+            if (next.isEmpty() && !settings.trustedSsids().isEmpty())
+                w.add("Trusted Wi-Fi list will be CLEARED ("
+                        + settings.trustedSsids().size() + " network(s))");
+            else if (!next.equals(settings.trustedSsids()))
+                w.add("Trusted Wi-Fi list will be replaced ("
+                        + settings.trustedSsids().size() + " → "
+                        + next.size() + " network(s); VPN pauses there)");
+        }
+        if (o.has("always_ssids")) {
+            Set<String> next = ssidsFromJson(o.optJSONArray("always_ssids"));
+            if (next.isEmpty() && !settings.alwaysSsids().isEmpty())
+                w.add("Always-protect Wi-Fi list will be CLEARED ("
+                        + settings.alwaysSsids().size() + " network(s))");
+            else if (!next.equals(settings.alwaysSsids()))
+                w.add("Always-protect Wi-Fi list will be replaced ("
+                        + settings.alwaysSsids().size() + " → "
+                        + next.size() + " network(s))");
+        }
+        if (o.has("my_preset")) {
+            String preset = o.optString("my_preset", "");
+            if (preset.isEmpty()
+                    && !prefs.getString("my_preset", "").isEmpty())
+                w.add("My preset will be CLEARED");
+            else if (!preset.equals(prefs.getString("my_preset", "")))
+                w.add("My preset will be replaced");
+        }
+        Boolean allDay = boolField(o, "all_day_mode", ignored);
+        if (allDay != null && allDay) {
+            Boolean fail = boolField(o, "auto_failover", ignored);
+            Boolean boot = boolField(o, "start_on_boot", ignored);
+            Boolean notif = boolField(o, "status_notification", ignored);
+            if (Boolean.FALSE.equals(fail) || Boolean.FALSE.equals(boot)
+                    || Boolean.FALSE.equals(notif))
+                w.add("Backup says All-day ON but a component is OFF — "
+                        + "the explicit OFF values will be kept and "
+                        + "All-day will end up OFF (not overridden)");
+        }
+        return w;
+    }
     private void importBackup(String json) {
-        if (json != null && json.trim().startsWith("AEGIS-ENC-1")) {
+        if (lockPending) { runWhenUnlocked(() -> importBackup(json)); return; }
+        if (json == null || json.length() > MAX_IMPORT_CHARS) {
+            toast("Backup too large or empty (max 256 KB) — not imported");
+            return;
+        }
+        if (json.trim().startsWith("AEGIS-ENC-")) {
             EditText in = styledInput("Backup password", "");
             in.setInputType(InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -3592,7 +5290,7 @@ public final class MainActivity extends Activity {
                         BG.execute(() -> {
                             try {
                                 String plain = Logic.decryptBackup(json, pw);
-                                ui.post(() -> importBackup(plain));
+                                postUnlocked(() -> importBackup(plain));
                             } catch (Exception e) {
                                 ui.post(() -> toast("Decrypt failed — wrong password?"));
                             }
@@ -3600,63 +5298,282 @@ public final class MainActivity extends Activity {
                     }).setNegativeButton("Cancel", null).show();
             return;
         }
+        final org.json.JSONObject o;
         try {
-            org.json.JSONObject o = new org.json.JSONObject(json);
-            String appTag = o.optString("app");
-            if (!"AegisVPN".equals(appTag) && !"ShahriarVPN".equals(appTag)) { toast("Not an Aegis VPN backup"); return; }
-            settings.setDnsIndex(Math.max(0, Math.min(
-                    AppSettings.DNS_VALUES.length - 1, o.optInt("dns_index", 0))));
-            String cd = o.optString("custom_dns", "");
-            if (cd.isEmpty() || Logic.validDnsList(cd)) settings.setCustomDns(cd);
-            settings.setMtu(Math.max(0, Math.min(1500, o.optInt("mtu", 0))));
-            settings.setKeepalive(Math.max(0, Math.min(120, o.optInt("keepalive", 0))));
-            settings.setLanBypass(o.optBoolean("lan_bypass")); settings.setBlockIpv6(o.optBoolean("block_ipv6", true));
-            settings.setAutoMtu(o.optBoolean("auto_mtu", true)); settings.setAutoFailover(o.optBoolean("auto_failover", true));
-            settings.setStartOnBoot(o.optBoolean("start_on_boot")); settings.setAutoWifi(o.optBoolean("auto_wifi"));
-            settings.setAutoMobile(o.optBoolean("auto_mobile")); settings.setHaptics(o.optBoolean("haptics", true));
-            settings.setDataAlertMb(o.optInt("data_alert_mb", 0));
-            prefs.edit().putInt("theme",
-                    Math.max(0, Math.min(2, o.optInt("theme", 0)))).apply();
-            settings.setAnimStyle(o.optInt("anim_style", Logic.ANIM_SMOOTH));
-            settings.setAnimSpeed(o.optInt("anim_speed", 1));
-            settings.setAnimStagger(o.optBoolean("anim_stagger", true));
-            settings.setUiStyle(o.optInt("ui_style", 0));
-            settings.setAccentCustom(o.optInt("accent_custom", 0));
-            settings.setCornerRadius(o.optInt("corner_radius", 1));
-            settings.setGlassOpacity(o.optInt("glass_opacity", -1));
-            settings.setFontScale(o.optInt("font_scale", 1));
-            settings.setDensity(o.optInt("density", 0));
-            settings.setDriftSpeed(o.optInt("drift_speed", 1));
-            settings.setPressEffect(o.optInt("press_effect", 0));
-            settings.setHapticStrength(o.optInt("haptic_strength", 1));
-            settings.setCustomDuration(o.optInt("custom_duration", 100));
-            settings.setCustomOvershoot(o.optInt("custom_overshoot", 100));
-            settings.setCustomStaggerMs(o.optInt("custom_stagger_ms", 45));
-            settings.setCustomDirection(o.optInt("custom_direction", 0));
-            settings.setCustomBg(o.optInt("custom_bg", 0));
-            settings.setCustomSurface(o.optInt("custom_surface", 0));
-            settings.setCustomText(o.optInt("custom_text", 0));
-            if (o.has("my_preset")) prefs.edit()
-                    .putString("my_preset", o.optString("my_preset", "")).apply();
-            settings.setBatterySaver(o.optBoolean("battery_saver", false));
-            settings.setDataLimitPause(o.optBoolean("data_limit_pause", false));
-            UpdateChecker.setNotificationsOn(this,
-                    o.optBoolean("update_notifications", true));
+            o = new org.json.JSONObject(json);
+        } catch (Exception e) {
+            toast("Import failed: not a valid backup file");
+            return;
+        }
+        String appTag = o.optString("app");
+        if (!"AegisVPN".equals(appTag) && !"ShahriarVPN".equals(appTag)) {
+            toast("Not an Aegis VPN backup");
+            return;
+        }
+        // Confirm FIRST: a backup file must never silently clear lists
+        // or change privilege/protection settings.
+        List<String> warnings = backupWarnings(o);
+        StringBuilder msg = new StringBuilder();
+        msg.append("Profiles and private keys are NOT in this backup "
+                + "and stay untouched. Settings missing from the backup "
+                + "keep their current values.\n");
+        if (warnings.isEmpty()) {
+            msg.append("\nNo protection, automation or list-clearing "
+                    + "changes in this backup.");
+        } else {
+            msg.append("\nThis backup will change:\n");
+            for (String x : warnings) msg.append("• ").append(x).append("\n");
+        }
+        dialog().setTitle("Import settings backup?")
+                .setMessage(msg.toString().trim())
+                .setPositiveButton("Import", (d, w) -> applyBackup(o))
+                .setNegativeButton("Cancel — change nothing",
+                        (d, w) -> toast("Backup import cancelled — "
+                                + "nothing changed"))
+                .show();
+    }
+    private void applyBackup(org.json.JSONObject o) {
+        List<String> applied = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        try {
+            Integer iv; Boolean bv;
+            if ((iv = intField(o, "dns_index", skipped)) != null) {
+                settings.setDnsIndex(iv); applied.add("DNS choice");
+            }
+            if (o.has("custom_dns")) {
+                String cd = o.optString("custom_dns", "");
+                if (cd.isEmpty() || Logic.validDnsList(cd)) {
+                    settings.setCustomDns(cd);
+                    applied.add(cd.isEmpty() ? "Custom DNS cleared"
+                            : "Custom DNS");
+                } else skipped.add("custom_dns (invalid)");
+            }
+            if ((iv = intField(o, "mtu", skipped)) != null) {
+                settings.setMtu(iv); applied.add("MTU");
+            }
+            if ((iv = intField(o, "keepalive", skipped)) != null) {
+                settings.setKeepalive(iv); applied.add("Keepalive");
+            }
+            if ((bv = boolField(o, "lan_bypass", skipped)) != null) {
+                settings.setLanBypass(bv); applied.add("LAN bypass " + bv);
+            }
+            if ((bv = boolField(o, "block_ipv6", skipped)) != null) {
+                settings.setBlockIpv6(bv); applied.add("IPv6 block " + bv);
+            }
+            if ((bv = boolField(o, "auto_mtu", skipped)) != null) {
+                settings.setAutoMtu(bv); applied.add("Auto MTU " + bv);
+            }
+            if ((bv = boolField(o, "auto_wifi", skipped)) != null) {
+                settings.setAutoWifi(bv); applied.add("Auto Wi-Fi " + bv);
+            }
+            if ((bv = boolField(o, "auto_mobile", skipped)) != null) {
+                settings.setAutoMobile(bv); applied.add("Auto mobile " + bv);
+            }
+            if ((bv = boolField(o, "haptics", skipped)) != null) {
+                settings.setHaptics(bv); applied.add("Haptics " + bv);
+            }
+            if ((iv = intField(o, "data_alert_mb", skipped)) != null) {
+                settings.setDataAlertMb(iv); applied.add("Data alert");
+            }
+            if ((iv = intField(o, "theme", skipped)) != null) {
+                prefs.edit().putInt("theme",
+                        Math.max(0, Math.min(2, iv))).apply();
+                applied.add("Theme");
+            }
+            if ((iv = intField(o, "anim_style", skipped)) != null) {
+                settings.setAnimStyle(iv); applied.add("Animation style");
+            }
+            if ((iv = intField(o, "anim_speed", skipped)) != null) {
+                settings.setAnimSpeed(iv); applied.add("Animation speed");
+            }
+            if ((bv = boolField(o, "anim_stagger", skipped)) != null) {
+                settings.setAnimStagger(bv); applied.add("Stagger " + bv);
+            }
+            if ((iv = intField(o, "ui_style", skipped)) != null) {
+                settings.setUiStyle(iv); applied.add("UI style");
+            }
+            if ((iv = intField(o, "accent_custom", skipped)) != null) {
+                settings.setAccentCustom(iv); applied.add("Accent colour");
+            }
+            if ((iv = intField(o, "corner_radius", skipped)) != null) {
+                settings.setCornerRadius(iv); applied.add("Corner radius");
+            }
+            if ((iv = intField(o, "glass_opacity", skipped)) != null) {
+                settings.setGlassOpacity(iv); applied.add("Glass opacity");
+            }
+            if ((iv = intField(o, "font_scale", skipped)) != null) {
+                settings.setFontScale(iv); applied.add("Font size");
+            }
+            if ((iv = intField(o, "density", skipped)) != null) {
+                settings.setDensity(iv); applied.add("Density");
+            }
+            if ((iv = intField(o, "drift_speed", skipped)) != null) {
+                settings.setDriftSpeed(iv); applied.add("Drift speed");
+            }
+            if ((iv = intField(o, "press_effect", skipped)) != null) {
+                settings.setPressEffect(iv); applied.add("Press effect");
+            }
+            if ((iv = intField(o, "haptic_strength", skipped)) != null) {
+                settings.setHapticStrength(iv); applied.add("Haptic strength");
+            }
+            if ((iv = intField(o, "custom_duration", skipped)) != null) {
+                settings.setCustomDuration(iv); applied.add("Custom duration");
+            }
+            if ((iv = intField(o, "custom_overshoot", skipped)) != null) {
+                settings.setCustomOvershoot(iv); applied.add("Custom overshoot");
+            }
+            if ((iv = intField(o, "custom_stagger_ms", skipped)) != null) {
+                settings.setCustomStaggerMs(iv); applied.add("Custom stagger");
+            }
+            if ((iv = intField(o, "custom_direction", skipped)) != null) {
+                settings.setCustomDirection(iv); applied.add("Custom direction");
+            }
+            if ((iv = intField(o, "custom_bg", skipped)) != null) {
+                settings.setCustomBg(iv); applied.add("Background colour");
+            }
+            if ((iv = intField(o, "custom_surface", skipped)) != null) {
+                settings.setCustomSurface(iv); applied.add("Surface colour");
+            }
+            if ((iv = intField(o, "custom_text", skipped)) != null) {
+                settings.setCustomText(iv); applied.add("Text colour");
+            }
+            if (o.has("my_preset")) {
+                String preset = o.optString("my_preset", "");
+                boolean valid = preset.isEmpty();
+                if (!valid && preset.length() <= 8192) {
+                    try { new org.json.JSONObject(preset); valid = true; }
+                    catch (Exception ignored) { }
+                }
+                if (valid) {
+                    prefs.edit().putString("my_preset", preset).apply();
+                    applied.add(preset.isEmpty()
+                            ? "My preset cleared" : "My preset");
+                } else skipped.add("my_preset (invalid/too large)");
+            }
+            if ((bv = boolField(o, "killswitch", skipped)) != null) {
+                ctl.setKillSwitch(bv);
+                applied.add(killSwitchArmedText(false));
+            }
+            if ((bv = boolField(o, "battery_saver", skipped)) != null) {
+                settings.setBatterySaver(bv);
+                applied.add("Battery saver " + bv);
+            }
+            if ((bv = boolField(o, "data_limit_pause", skipped)) != null) {
+                settings.setDataLimitPause(bv);
+                applied.add("Data-limit pause " + bv);
+            }
+            if ((bv = boolField(o, "update_notifications", skipped)) != null) {
+                UpdateChecker.setNotificationsOn(this, bv);
+                applied.add("Update notifications " + bv);
+            }
+            if ((iv = intField(o, "app_lock_timeout", skipped)) != null) {
+                int snapped = iv <= 0 ? 0 : iv <= 1 ? 1 : iv <= 5 ? 5 : 15;
+                settings.setAppLockTimeoutMin(snapped);
+                applied.add("App lock timeout " + snapped + " min"
+                        + (snapped != iv ? " (snapped to a supported value)"
+                                : ""));
+            }
+            if ((bv = boolField(o, "screenshot_protect", skipped)) != null) {
+                settings.setScreenshotProtect(bv);
+                if (bv) getWindow().addFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                else getWindow().clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                applied.add("Screenshot protection " + bv);
+            }
+            // All-day FIRST, then explicit components: an explicit OFF
+            // in the backup is never overridden by all_day_mode.
+            Boolean allDay = boolField(o, "all_day_mode", skipped);
+            if (allDay != null) {
+                settings.setAllDayMode(allDay);
+                applied.add("All-day mode " + allDay);
+            }
+            if ((bv = boolField(o, "auto_failover", skipped)) != null) {
+                settings.setAutoFailover(bv);
+                applied.add("Auto failover " + bv);
+            }
+            if ((bv = boolField(o, "start_on_boot", skipped)) != null) {
+                settings.setStartOnBoot(bv);
+                applied.add("Start on boot " + bv);
+            }
+            if ((bv = boolField(o, "status_notification", skipped)) != null) {
+                prefs.edit().putBoolean("status_notification", bv).apply();
+                Notify.forceRefresh(this);
+                applied.add("Status notification " + bv);
+            }
+            if (settings.allDayMode() && (!settings.autoFailover()
+                    || !settings.startOnBoot()
+                    || !prefs.getBoolean("status_notification", true))) {
+                settings.setAllDayMode(false);
+                applied.add("All-day mode OFF (a component is off — "
+                        + "explicit component values kept)");
+            }
+            if (o.has("trusted_ssids")) {
+                Set<String> next =
+                        ssidsFromJson(o.optJSONArray("trusted_ssids"));
+                settings.setTrustedSsids(next);
+                applied.add(next.isEmpty() ? "Trusted Wi-Fi list cleared"
+                        : "Trusted Wi-Fi list (" + next.size() + ")");
+            }
+            if (o.has("always_ssids")) {
+                Set<String> next =
+                        ssidsFromJson(o.optJSONArray("always_ssids"));
+                settings.setAlwaysSsids(next);
+                applied.add(next.isEmpty()
+                        ? "Always-protect list cleared"
+                        : "Always-protect list (" + next.size() + ")");
+            }
+            if ((bv = boolField(o, "app_lock", skipped)) != null) {
+                KeyguardManager km = (KeyguardManager)
+                        getSystemService(KEYGUARD_SERVICE);
+                if (bv && (km == null || !km.isDeviceSecure())) {
+                    skipped.add("app_lock (no PIN/fingerprint on this "
+                            + "phone — kept OFF)");
+                } else {
+                    prefs.edit().putBoolean("app_lock", bv).apply();
+                    applied.add("App lock " + bv);
+                }
+            }
             Ui.reloadMotion(this);
             WifiMonitorService.sync(this);
-            AppLog.log(this, "Settings backup imported");
-            toast("Settings imported — profiles untouched. Reconnect to apply.");
+            AppLog.log(this, "Settings backup imported ("
+                    + applied.size() + " applied, "
+                    + skipped.size() + " skipped)");
             recreateKeepingTab(); // imported styles/theme apply everywhere
-        } catch (Exception e) { toast("Import failed: " + e.getMessage()); }
+            StringBuilder report = new StringBuilder();
+            report.append("Profiles untouched. Reconnect to apply "
+                    + "connection settings.\n\nApplied (")
+                    .append(applied.size()).append("):\n");
+            for (String x : applied) report.append("• ").append(x).append("\n");
+            if (!skipped.isEmpty()) {
+                report.append("\nSkipped (").append(skipped.size())
+                        .append("):\n");
+                for (String x : skipped)
+                    report.append("• ").append(x).append("\n");
+            }
+            dialog().setTitle("Backup imported")
+                    .setMessage(report.toString().trim())
+                    .setPositiveButton("OK", null).show();
+        } catch (Exception e) {
+            toast("Import failed: " + e.getMessage());
+        }
     }
 
+    private Set<String> ssidsFromJson(org.json.JSONArray a) {
+        Set<String> out = new HashSet<>();
+        if (a != null) for (int i = 0; i < a.length() && out.size() < 100; i++) {
+            String v = a.optString(i, "").trim();
+            if (!v.isEmpty() && v.length() <= 64) out.add(v);
+        }
+        return out;
+    }
     private interface ChoiceCb { void onChoice(int which); }
     private void choiceDialog(String title, String[] items, int current, ChoiceCb cb) {
         AlertDialog d = dialog().setTitle(title)
                 .setSingleChoiceItems(items, current, (dd, which) -> {
                     dd.dismiss(); safeAppearance(() -> cb.onChoice(which));
                 }).create();
-        d.show();
+        showTracked(d);
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
     }
@@ -3671,7 +5588,7 @@ public final class MainActivity extends Activity {
     /** UI design style picker: tap a style, preview repaints instantly in
      *  that palette/surface; Done applies it everywhere. */
     private void showUiStyles() {
-        final int originalStyle = settings.uiStyle();
+        final int[] pendingStyle = {settings.uiStyle()};
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -3683,7 +5600,8 @@ public final class MainActivity extends Activity {
         preview.setPadding(dp(16), dp(16), dp(16), dp(16));
         TextView pvTitle = tv("Aegis VPN", 18, Ui.TEXT, true);
         TextView pvSub = tv("Connected · Singapore · 42 ms", 13, Ui.MUTED, false);
-        TextView pvBtn = tv("Pause VPN", 15, Ui.ON_ACCENT, true);
+        TextView pvBtn = tv("Pause VPN (preview)", 15, Ui.ON_ACCENT, true);
+        pvBtn.setClickable(false);
         pvBtn.setGravity(Gravity.CENTER);
         pvBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
@@ -3696,7 +5614,7 @@ public final class MainActivity extends Activity {
         preview.addView(pvBtn, blp); preview.addView(pvCard, clp);
         box.addView(preview, new LinearLayout.LayoutParams(-1, -2));
         Runnable paintPreview = () -> {
-            int st = settings.uiStyle();
+            int st = pendingStyle[0];
             int[] pal = Logic.uiPalette(st, Ui.dark);
             float r = 18f * Logic.UI_RADIUS[st];
             android.graphics.drawable.GradientDrawable bg =
@@ -3755,7 +5673,7 @@ public final class MainActivity extends Activity {
             rows[i] = label;
             row.setOnClickListener(v -> {
                 haptic(v);
-                settings.setUiStyle(idx);
+                pendingStyle[0] = idx;
                 for (int j = 0; j < rows.length; j++) {
                     boolean sel = j == idx;
                     rows[j].setText((sel ? "●  " : "○  ") + Logic.UI_NAMES[j]
@@ -3770,7 +5688,7 @@ public final class MainActivity extends Activity {
             lp.setMargins(0, dp(6), 0, 0);
             box.addView(row, lp);
         }
-        int cur = settings.uiStyle();
+        int cur = pendingStyle[0];
         for (int j = 0; j < rows.length; j++) {
             boolean sel = j == cur;
             rows[j].setText((sel ? "●  " : "○  ") + Logic.UI_NAMES[j]
@@ -3780,12 +5698,12 @@ public final class MainActivity extends Activity {
                     ? Ui.outlined(this, Ui.CARD2, 14) : null);
         }
         AlertDialog d = dialog().setTitle("UI design style").setView(scroll)
-                .setPositiveButton("Apply everywhere", (dd, w) -> recreateKeepingTab())
-                .setNegativeButton("Cancel", (dd, w) -> {
-                    settings.setUiStyle(originalStyle); // Cancel really cancels
-                }).create();
-        d.setOnCancelListener(dd -> settings.setUiStyle(originalStyle));
-        d.show();
+                .setPositiveButton("Apply everywhere", (dd, w) -> {
+                    settings.setUiStyle(pendingStyle[0]);
+                    recreateKeepingTab();
+                })
+                .setNegativeButton("Cancel", null).create();
+        showTracked(d);
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
         paintPreview.run();
@@ -3793,7 +5711,7 @@ public final class MainActivity extends Activity {
 
     /** Accent colour: preset swatches + custom HSV sliders, live preview. */
     private void showAccentPicker() {
-        final int originalAccent = settings.accentCustom();
+        final int[] pendingAccent = {settings.accentCustom()};
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(18), dp(10), dp(18), dp(8));
@@ -3802,18 +5720,27 @@ public final class MainActivity extends Activity {
         previewBtn.setPadding(dp(12), dp(13), dp(12), dp(13));
         box.addView(previewBtn, new LinearLayout.LayoutParams(-1, -2));
         Runnable paint = () -> {
-            int accent = settings.accentCustom() != 0 ? settings.accentCustom()
+            int accent = pendingAccent[0] != 0 ? pendingAccent[0]
                     : Logic.uiPalette(settings.uiStyle(), Ui.dark)[8];
             previewBtn.setBackground(Ui.rounded(this, accent, 14));
             previewBtn.setTextColor(Logic.onAccentFor(accent));
-            previewBtn.setText("Connect — " + accentLabel());
+            String label = pendingAccent[0] == 0 ? "Style default"
+                    : String.format("#%06X", pendingAccent[0] & 0xFFFFFF);
+            previewBtn.setText("Connect (preview) — " + label
+                    + (Logic.contrastRatio(accent, Ui.BG) < 3.0
+                        ? "\n⚠ low contrast on background" : ""));
             if (Ui.animOn(this))
                 Ui.animateEnter(previewBtn, Logic.MOTION_MICRO_MS, 0, 1);
         };
-        LinearLayout swRow = new LinearLayout(this);
-        swRow.setOrientation(LinearLayout.HORIZONTAL);
-        swRow.setGravity(Gravity.CENTER);
+        // Swatches wrap in two rows of five — never squeezed off-screen.
+        LinearLayout swRow = null;
         for (int i = 0; i < Logic.ACCENT_SWATCHES.length; i++) {
+            if (i % 5 == 0) {
+                swRow = new LinearLayout(this);
+                swRow.setOrientation(LinearLayout.HORIZONTAL);
+                swRow.setGravity(Gravity.CENTER);
+                box.addView(swRow);
+            }
             final int idx = i;
             View dot = new View(this);
             android.graphics.drawable.GradientDrawable g =
@@ -3826,18 +5753,21 @@ public final class MainActivity extends Activity {
             dot.setContentDescription(Logic.ACCENT_NAMES[idx]);
             dot.setClickable(true);
             dot.setOnClickListener(v -> {
-                haptic(v);
-                settings.setAccentCustom(Logic.ACCENT_SWATCHES[idx]);
+                haptic(v); Ui.pressFeedback(v);
+                pendingAccent[0] = Logic.ACCENT_SWATCHES[idx];
                 paint.run();
             });
-            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(34), dp(34));
-            dl.setMargins(dp(3), dp(12), dp(3), dp(4));
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(48), dp(48));
+            dl.setMargins(dp(3), dp(6), dp(3), dp(2));
             swRow.addView(dot, dl);
         }
-        box.addView(swRow);
         box.addView(tv("Custom colour — hue / saturation / brightness",
                 13, Ui.MUTED, false));
-        float[] hsv = {160f, 0.75f, 0.9f};
+        // Sliders start at the CURRENT accent, not a fixed mint.
+        int curAccent = settings.accentCustom() != 0 ? settings.accentCustom()
+                : Logic.uiPalette(settings.uiStyle(), Ui.dark)[8];
+        float[] hsv = new float[3];
+        android.graphics.Color.colorToHSV(curAccent, hsv);
         String[] labels = {"Hue", "Saturation", "Brightness"};
         int[] maxes = {360, 100, 100};
         for (int i = 0; i < 3; i++) {
@@ -3846,12 +5776,14 @@ public final class MainActivity extends Activity {
             box.addView(lab);
             SeekBar bar = new SeekBar(this);
             bar.setMax(maxes[i]);
-            bar.setProgress(idx == 0 ? 160 : idx == 1 ? 75 : 90);
+            bar.setProgress(idx == 0 ? Math.round(hsv[0])
+                    : idx == 1 ? Math.round(hsv[1] * 100)
+                    : Math.round(hsv[2] * 100));
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
                     if (!user) return;
                     hsv[idx] = idx == 0 ? p : p / 100f;
-                    settings.setAccentCustom(Logic.hsvToArgb(hsv[0], hsv[1], hsv[2]));
+                    pendingAccent[0] = Logic.hsvToArgb(hsv[0], hsv[1], hsv[2]);
                     paint.run();
                 }
                 @Override public void onStartTrackingTouch(SeekBar sb) { }
@@ -3859,19 +5791,20 @@ public final class MainActivity extends Activity {
             });
             box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         }
-        AlertDialog d = dialog().setTitle("Accent colour").setView(box)
-                .setPositiveButton("Apply everywhere", (dd, w) -> recreateKeepingTab())
-                .setNegativeButton("Cancel", (dd, w) ->
-                        settings.setAccentCustom(originalAccent)).create();
-        d.setOnCancelListener(dd -> settings.setAccentCustom(originalAccent));
-        d.show();
+        AlertDialog d = dialog().setTitle("Accent colour").setView(scrollable(box))
+                .setPositiveButton("Apply everywhere", (dd, w) -> {
+                    settings.setAccentCustom(pendingAccent[0]);
+                    recreateKeepingTab();
+                })
+                .setNegativeButton("Cancel", null).create();
+        showTracked(d);
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
         paint.run();
     }
 
     private void showGlassOpacity() {
-        final int originalGlass = settings.glassOpacity();
+        final int[] pendingGlass = {settings.glassOpacity()};
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(18), dp(10), dp(18), dp(8));
@@ -3887,9 +5820,9 @@ public final class MainActivity extends Activity {
                 ? Logic.UI_CARD_ALPHA[settings.uiStyle()] : settings.glassOpacity();
         bar.setProgress(cur - 60);
         Runnable paint = () -> {
-            int alpha = settings.glassOpacity() < 0
+            int alpha = pendingGlass[0] < 0
                     ? Logic.UI_CARD_ALPHA[settings.uiStyle()]
-                    : settings.glassOpacity();
+                    : pendingGlass[0];
             android.graphics.drawable.GradientDrawable g =
                     new android.graphics.drawable.GradientDrawable();
             g.setColor(Ui.withAlpha(Ui.CARD, alpha));
@@ -3902,22 +5835,23 @@ public final class MainActivity extends Activity {
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
                 if (!user) return;
-                settings.setGlassOpacity(60 + p);
+                pendingGlass[0] = 60 + p;
                 paint.run();
             }
             @Override public void onStartTrackingTouch(SeekBar sb) { }
             @Override public void onStopTrackingTouch(SeekBar sb) { }
         });
         box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog d = dialog().setTitle("Glass opacity").setView(box)
-                .setPositiveButton("Apply everywhere", (dd, w) -> recreateKeepingTab())
+        AlertDialog d = dialog().setTitle("Glass opacity").setView(scrollable(box))
+                .setPositiveButton("Apply everywhere", (dd, w) -> {
+                    settings.setGlassOpacity(pendingGlass[0]);
+                    recreateKeepingTab();
+                })
                 .setNeutralButton("Style default", (dd, w) -> {
                     settings.setGlassOpacity(-1); recreateKeepingTab();
                 })
-                .setNegativeButton("Cancel", (dd, w) ->
-                        settings.setGlassOpacity(originalGlass)).create();
-        d.setOnCancelListener(dd -> settings.setGlassOpacity(originalGlass));
-        d.show();
+                .setNegativeButton("Cancel", null).create();
+        showTracked(d);
         paint.run();
     }
 
@@ -3925,24 +5859,40 @@ public final class MainActivity extends Activity {
         toast("Reading ZIP…");
         BG.execute(() -> {
             List<String[]> items = new ArrayList<>();
+            int[] extraBox = {0};
             try (InputStream in = getContentResolver().openInputStream(uri);
                  java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(in)) {
                 java.util.zip.ZipEntry e;
-                int count = 0;
-                while ((e = zip.getNextEntry()) != null && count < 50) {
+                int count = 0, entries = 0;
+                long grandTotal = 0;
+                while ((e = zip.getNextEntry()) != null) {
+                    if (++entries > 1000) { extraBox[0]++; continue; }
+                    if (e.getName() == null || e.getName().length() > 512)
+                        continue;
                     if (!Logic.zipEntryIsConf(e.getName())) continue;
+                    if (count >= MAX_IMPORT_FILES) { extraBox[0]++; continue; }
                     java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
                     byte[] buf = new byte[8192];
                     int n, total = 0;
+                    boolean tooLarge = false;
                     while ((n = zip.read(buf)) > 0) {
-                        total += n;
-                        if (total > 262144) throw new Exception("config too large");
+                        total += n; grandTotal += n;
+                        if (total > MAX_IMPORT_CHARS
+                                || grandTotal > (long) MAX_IMPORT_FILES
+                                        * MAX_IMPORT_CHARS) {
+                            tooLarge = true; break;
+                        }
                         bos.write(buf, 0, n);
                     }
                     String name = e.getName();
                     name = name.substring(name.lastIndexOf('/') + 1);
-                    items.add(new String[]{name,
-                            bos.toString(StandardCharsets.UTF_8.name()), null});
+                    if (name.length() > 120) name = name.substring(0, 120);
+                    items.add(tooLarge
+                            ? new String[]{name, null,
+                                    "config too large (max 256 KB)"}
+                            : new String[]{name,
+                                    bos.toString(StandardCharsets.UTF_8.name()),
+                                    null});
                     count++;
                 }
             } catch (Exception ex) {
@@ -3953,14 +5903,20 @@ public final class MainActivity extends Activity {
                 ui.post(() -> toast("No .conf files found in that ZIP"));
                 return;
             }
-            ui.post(() -> multiImportPreview(items));
+            final int extraFinal = extraBox[0];
+            postUnlocked(() -> {
+                zipTruncated = extraFinal;
+                if (extraFinal > 0) toast("ZIP has more than " + MAX_IMPORT_FILES + " configs/entries — "
+                        + extraFinal + " not read");
+                multiImportPreview(items);
+            });
         });
     }
 
     private void tagDialog(ProfileStore.Profile p) {
         EditText in = styledInput("Tag / group, e.g. Work, Fast, Family", p.tag);
         LinearLayout box = dialogBox(); box.addView(in);
-        dialog().setTitle("Tag for " + p.name).setView(box)
+        dialog().setTitle("Tag for " + p.name).setView(scrollable(box))
                 .setPositiveButton("Save", (d, w) -> {
                     p.tag = in.getText().toString().trim();
                     try { store.save(p); } catch (Exception e) { toast(e.getMessage()); }
@@ -3978,33 +5934,42 @@ public final class MainActivity extends Activity {
                     + "server and the graph will build up here.", 14, Ui.MUTED, false));
         } else {
             Ui.GraphView g = new Ui.GraphView(this);
+            g.setInverted(true); // lower ping = taller bar
             String[] labels = new String[hist.length];
             long min = Long.MAX_VALUE, max = 0, sum = 0;
             for (int i = 0; i < hist.length; i++) {
-                labels[i] = i % 5 == 0 ? String.valueOf(hist[i]) : "";
+                labels[i] = (i == 0 || i == hist.length / 2
+                        || i == hist.length - 1) ? hist[i] + "ms" : "";
                 min = Math.min(min, hist[i]); max = Math.max(max, hist[i]);
                 sum += hist[i];
             }
+            box.addView(tv("Taller bar = lower (better) TCP ping. Oldest → newest.",
+                    12.5f, Ui.FAINT, false));
             g.setData(hist, labels);
             box.addView(g, new LinearLayout.LayoutParams(-1, dp(170)));
             box.addView(tv("Last " + hist.length + " pings · best " + min
                     + " ms · average " + (sum / hist.length) + " ms · worst "
                     + max + " ms", 13.5f, Ui.MUTED, false));
         }
-        AlertDialog d = dialog().setTitle("Ping history — " + p.name).setView(box)
+        AlertDialog d = dialog().setTitle("Ping history — " + p.name).setView(scrollable(box))
                 .setPositiveButton("Ping now", (dd, w) -> {
+                    if (pingInFlight) { toast("Ping already running…"); return; }
+                    pingInFlight = true;
                     toast("Pinging " + p.name + "…");
                     BG.execute(() -> {
                         long ms = pingProfile(p);
                         savePing(p, ms);
-                        ui.post(() -> {
+                        postUnlocked(() -> {
+                            pingInFlight = false;
+                            if (isFinishing() || isDestroyed()) return;
+                            setPingViews(p.id, ms);
                             toast(ms < 0 ? "No reply" : p.name + ": " + ms + " ms");
                             pingHistoryDialog(p);
                         });
                     });
                 })
                 .setNegativeButton("Close", null).create();
-        d.show();
+        showTracked(d);
         if (d.getWindow() != null)
             Ui.animateEnter(d.getWindow().getDecorView(), Logic.MOTION_PAGE_MS, 0, 1);
     }
@@ -4037,13 +6002,18 @@ public final class MainActivity extends Activity {
         LinearLayout box = dialogBox(); box.addView(in);
         box.addView(tv("Settings only — no private keys or profiles. "
                 + "AES-256-GCM, password never stored.", 13, Ui.MUTED, false));
-        dialog().setTitle("Encrypted backup").setView(box)
-                .setPositiveButton("Encrypt & share", (d, w) -> {
+        AlertDialog encDlg = dialog().setTitle("Encrypted backup")
+                .setView(scrollable(box))
+                .setPositiveButton("Encrypt & share", null)
+                .setNegativeButton("Cancel", null).create();
+        encDlg.setOnShowListener(dd -> encDlg
+                .getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                     String pw = in.getText().toString();
                     if (pw.length() < 6) {
                         toast("Use at least 6 characters");
-                        return;
+                        return; // stays open
                     }
+                    encDlg.dismiss();
                     BG.execute(() -> {
                         try {
                             String enc = Logic.encryptBackup(
@@ -4054,7 +6024,8 @@ public final class MainActivity extends Activity {
                             ui.post(() -> toast("Encrypt failed: " + e.getMessage()));
                         }
                     });
-                }).setNegativeButton("Cancel", null).show();
+                }));
+        showTracked(encDlg);
     }
 
     // ---- Update system v1.9.2: big box on launch, in-app download ----
@@ -4065,11 +6036,21 @@ public final class MainActivity extends Activity {
         toast("Checking GitHub for updates…");
         BG.execute(() -> {
             UpdateChecker.Release rel = UpdateChecker.fetch(this);
-            ui.post(() -> {
+            postUnlocked(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (rel == null) {
+                    UpdateChecker.Release cached =
+                            UpdateChecker.cachedRelease(this);
+                    if (cached != null && Logic.updateDecision(VERSION,
+                            cached.tag, UpdateChecker.skippedTag(this),
+                            "", 0, System.currentTimeMillis(), true, false)
+                            == Logic.UPDATE_SHOW_BOX) {
+                        toast("Offline \u2014 showing the last known update");
+                        showUpdateBox(cached);
+                        return;
+                    }
                     dialog().setTitle("Updates")
-                            .setMessage("Update check failed — check internet/VPN "
+                            .setMessage("Update check failed \u2014 check internet/VPN "
                                     + "and retry.")
                             .setPositiveButton("OK", null).show();
                     return;
@@ -4085,32 +6066,61 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** Launch/notification check: throttled, silent on failure, big box
-     *  when a newer (not skipped) version exists. */
+    /** Launch/notification check: the cached release is evaluated on
+     *  launch (a background/manual fetch never suppresses the box) and
+     *  the 6 h throttle runs from when the box was last shown for that
+     *  version. Silent on failure, big box when a newer (not skipped)
+     *  version exists. Deferred behind the app lock. */
     private void maybeAutoUpdateCheck(boolean fromNotification) {
-        if (lockPending || updateBoxShowing) return;
-        if (!fromNotification && !Logic.updateCheckDue(
-                UpdateChecker.lastCheckMs(this), System.currentTimeMillis()))
+        if (lockPending) { pendingShowUpdate = true; return; }
+        if (updateBoxShowing) return;
+        UpdateChecker.Release cached = UpdateChecker.cachedRelease(this);
+        int action = Logic.launchUpdateAction(VERSION,
+                cached == null ? "" : cached.tag,
+                UpdateChecker.skippedTag(this),
+                UpdateChecker.boxShownTag(this),
+                UpdateChecker.boxShownMs(this),
+                UpdateChecker.lastCheckMs(this),
+                System.currentTimeMillis(), fromNotification);
+        if (action == Logic.LAUNCH_UPDATE_NONE) return;
+        if (action == Logic.LAUNCH_UPDATE_SHOW_CACHE) {
+            if (Logic.updateDecision(VERSION, cached.tag,
+                    UpdateChecker.skippedTag(this), "", 0,
+                    System.currentTimeMillis(), false, false)
+                    == Logic.UPDATE_SHOW_BOX)
+                showUpdateBox(cached);
             return;
+        }
         BG.execute(() -> {
             UpdateChecker.Release rel = UpdateChecker.fetch(this);
-            if (rel == null) return;
-            int decision = Logic.updateDecision(VERSION, rel.tag,
+            UpdateChecker.Release show = rel;
+            if (show == null) show = cached; // offline: last known release
+            if (show == null) return;
+            int decision = Logic.updateDecision(VERSION, show.tag,
                     UpdateChecker.skippedTag(this), "", 0,
                     System.currentTimeMillis(), fromNotification, false);
-            if (decision == Logic.UPDATE_SHOW_BOX)
-                ui.post(() -> {
-                    if (!isFinishing() && !isDestroyed() && !lockPending)
-                        showUpdateBox(rel);
-                });
+            if (decision != Logic.UPDATE_SHOW_BOX) return;
+            if (!fromNotification && Logic.boxRecentlyShown(show.tag,
+                    UpdateChecker.boxShownTag(this),
+                    UpdateChecker.boxShownMs(this),
+                    System.currentTimeMillis())) return;
+            final UpdateChecker.Release toShow = show;
+            ui.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (lockPending) { pendingShowUpdate = true; return; }
+                showUpdateBox(toShow);
+            });
         });
     }
 
     /** The BIG update box: version, size, changelog, Update now / Later /
      *  Skip this version. */
     private void showUpdateBox(UpdateChecker.Release rel) {
+        if (lockPending) { pendingShowUpdate = true; return; }
         if (updateBoxShowing) return;
         updateBoxShowing = true;
+        // recordBoxShown happens in OnShow below, never before the box
+        // is actually on screen (lock/kill must not throttle it away).
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -4155,19 +6165,37 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.setMargins(0, dp(8), 0, 0);
         notesCard.addView(body, blp);
+        if (rel.hasApk() && !rel.hasTiedSha()) {
+            TextView shaWarn = tv("\u26a0 No SHA-256 labelled for "
+                    + rel.apkName + " in the release notes \u2014 in-app "
+                    + "download is blocked for safety. Open the release "
+                    + "page to update manually.", 13.5f, Ui.AMBER, true);
+            LinearLayout.LayoutParams swlp =
+                    new LinearLayout.LayoutParams(-1, -2);
+            swlp.setMargins(0, dp(10), 0, 0);
+            notesCard.addView(shaWarn, swlp);
+        }
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
         nlp.setMargins(0, dp(18), 0, dp(4));
         box.addView(notesCard, nlp);
         scroll.addView(box);
         AlertDialog d = dialog().setView(scroll).create();
-        d.setOnDismissListener(dd -> updateBoxShowing = false);
+        updateDialog = d;
+        d.setOnShowListener(dd -> UpdateChecker.recordBoxShown(this, rel.tag));
+        d.setOnDismissListener(dd -> {
+            updateBoxShowing = false;
+            if (updateDialog == d) updateDialog = null;
+        });
         // actions inside the box: primary full-width, Later/Skip quiet row
-        pillButton(box, rel.hasApk() ? "Update now" : "Open release", true, v -> {
+        boolean canDownload = rel.hasApk() && rel.hasTiedSha();
+        pillButton(box, canDownload ? "Update now" : "Open release", true, v -> {
             d.dismiss();
-            if (rel.hasApk()) startUpdateDownload(rel);
-            else {
+            if (canDownload) startUpdateDownload(rel);
+            else if (rel.pageUrl != null && !rel.pageUrl.isEmpty()) {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(rel.pageUrl))); }
                 catch (Exception e) { toast(e.getMessage()); }
+            } else {
+                toast("No verified download for this release yet");
             }
         });
         TextView backup = tv("Back up settings first (optional)", 14.5f, Ui.ACCENT, true);
@@ -4199,7 +6227,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
         rlp.setMargins(0, dp(6), 0, 0);
         box.addView(row, rlp);
-        d.show();
+        showTracked(d);
         if (d.getWindow() != null) {
             d.getWindow().setLayout(
                     (int) (getResources().getDisplayMetrics().widthPixels * 0.92),
@@ -4211,35 +6239,49 @@ public final class MainActivity extends Activity {
 
     /** Shown once after an update installs and the app reopens. */
     private void showWhatsNew() {
-        if (isFinishing() || isDestroyed() || lockPending) return;
+        if (isFinishing() || isDestroyed()) {
+            whatsNewQueuedOrShowing = false;
+            return;
+        }
+        if (lockPending) { // never lost: shown after unlock
+            whatsNewQueuedOrShowing = false;
+            pendingWhatsNew = true;
+            return;
+        }
         String notes = Logic.CHANGELOG;
         int cut = notes.indexOf("\n\n");
         if (cut > 0) notes = notes.substring(0, cut);
-        dialog().setTitle("Updated to Aegis VPN v" + VERSION)
+        AlertDialog d = dialog().setTitle("Updated to Aegis VPN v" + VERSION)
                 .setMessage(notes + "\n\nYour profiles, settings, Device ID "
-                        + "and guide progress were kept — nothing to set up again.")
-                .setPositiveButton("Got it", null).show();
+                        + "and guide progress were kept \u2014 nothing to set up again.")
+                .setPositiveButton("Got it", null).create();
+        whatsNewDialog = d;
+        d.setOnShowListener(dd -> {
+            // Recorded only now that it is really shown.
+            prefs.edit().putString("last_seen_version", VERSION).apply();
+            UpdateChecker.clearPendingState(this);
+        });
+        d.setOnDismissListener(dd -> {
+            whatsNewQueuedOrShowing = false;
+            if (whatsNewDialog == d) whatsNewDialog = null;
+            consumePendingShowUpdate();
+        });
+        showTracked(d);
     }
 
+    /** Download FIRST (verified, resumable), then install permission:
+     *  the downloaded APK and its release are retained, so returning
+     *  from the permission screen opens the installer directly \u2014
+     *  no re-download, no hunting for the update box again. */
     private void startUpdateDownload(UpdateChecker.Release rel) {
-        if (!UpdateChecker.canInstall(this)) {
-            dialog().setTitle("Allow installing updates")
-                    .setMessage("Android needs your permission for Aegis VPN to "
-                            + "install its own update. Tap Allow, turn on "
-                            + "\"Allow from this source\", come back and tap "
-                            + "Update now again — the download is kept.")
-                    .setPositiveButton("Allow", (d, w) -> {
-                        try { startActivity(
-                                UpdateChecker.installPermissionIntent(this)); }
-                        catch (Exception e) { toast(e.getMessage()); }
-                    })
-                    .setNegativeButton("Later", null).show();
-            return;
-        }
+        final int generation = ++downloadGeneration;
+        final UpdateChecker.DownloadToken token =
+                UpdateChecker.newDownloadToken();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(14), dp(22), dp(8));
-        TextView label = tv("Downloading Aegis VPN " + rel.tag + "…", 15, Ui.TEXT, true);
+        TextView label = tv("Downloading Aegis VPN " + rel.tag + "\u2026",
+                15, Ui.TEXT, true);
         box.addView(label);
         ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -4250,40 +6292,166 @@ public final class MainActivity extends Activity {
         TextView pct = tv("0%", 13, Ui.MUTED, false);
         box.addView(pct);
         AlertDialog d = dialog().setTitle("Updating").setView(box)
-                .setNegativeButton("Cancel", (dd, w) -> UpdateChecker.cancelDownload())
+                .setNegativeButton("Cancel", (dd, w) -> token.cancel())
                 .setCancelable(false).create();
-        d.show();
+        showTracked(d);
         BG.execute(() -> {
             java.io.File apk = UpdateChecker.download(this, rel, (done, total) ->
                     ui.post(() -> {
+                        if (generation != downloadGeneration) return;
                         int pc = total > 0 ? (int) (done * 100 / total) : 0;
                         bar.setProgress(pc);
-                        pct.setText(pc + "%  •  " + Logic.formatUpdateBytes(done)
+                        pct.setText(pc + "%  \u2022  "
+                                + Logic.formatUpdateBytes(done)
                                 + " / " + Logic.formatUpdateBytes(total));
-                    }));
-            ui.post(() -> {
+                    }), token);
+            postUnlocked(() -> {
+                if (generation != downloadGeneration) return;
                 if (d.isShowing()) d.dismiss();
                 if (isFinishing() || isDestroyed()) return;
-                if (apk == null) {
-                    dialog().setTitle("Download failed")
-                            .setMessage("The update could not be downloaded or "
-                                    + "did not verify. Check internet/VPN and retry.")
-                            .setPositiveButton("Retry", (dd, w) -> startUpdateDownload(rel))
-                            .setNegativeButton("Later", null).show();
+                if (token.isCancelled()) {
+                    // User cancelled: no failure dialog. Progress is
+                    // kept and resumes next time.
+                    toast("Download cancelled \u2014 progress kept, "
+                            + "it resumes where it stopped");
                     return;
                 }
-                toast("Downloaded — opening installer");
-                UpdateChecker.savePendingState(this, VERSION, rel.version(), tab);
-                try { startActivity(UpdateChecker.installIntent(this, apk)); }
-                catch (Exception e) { toast("Installer failed: " + e.getMessage()); }
+                if (apk == null) {
+                    if (!rel.hasTiedSha()) {
+                        dialog().setTitle("Download blocked")
+                            .setMessage("The release notes carry no SHA-256 "
+                                    + "labelled for " + rel.apkName + ", so "
+                                    + "Aegis VPN will not download it. Open "
+                                    + "the release page to update manually.")
+                            .setPositiveButton("Open release", (dd, w) -> {
+                                try {
+                                    startActivity(new Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(rel.pageUrl)));
+                                } catch (Exception e) {
+                                    toast(e.getMessage());
+                                }
+                            })
+                            .setNegativeButton("Later", null).show();
+                    } else {
+                        dialog().setTitle("Download failed")
+                            .setMessage("The update could not be downloaded "
+                                    + "or did not verify. Progress is kept "
+                                    + "\u2014 retry resumes where it stopped.")
+                            .setPositiveButton("Retry",
+                                    (dd, w) -> startUpdateDownload(rel))
+                            .setNegativeButton("Later", null).show();
+                    }
+                    return;
+                }
+                pendingInstallFile = apk;
+                pendingInstallRelease = rel;
+                launchOrPromptInstall();
             });
         });
     }
 
-    private void showOnboarding() { onboardingPage(0); }
+    private void launchOrPromptInstall() {
+        if (pendingInstallFile == null || !pendingInstallFile.exists()
+                || pendingInstallRelease == null) return;
+        if (lockPending) return; // resumePendingInstall after unlock
+        if (UpdateChecker.canInstall(this)) {
+            java.io.File apk = pendingInstallFile;
+            UpdateChecker.Release rel = pendingInstallRelease;
+            pendingInstallFile = null;
+            pendingInstallRelease = null;
+            awaitingInstallPerm = false;
+            toast("Downloaded \u2014 opening installer");
+            UpdateChecker.savePendingState(this, VERSION, rel.version(), tab);
+            try { startActivity(UpdateChecker.installIntent(this, apk)); }
+            catch (Exception e) { toast("Installer failed: " + e.getMessage()); }
+            return;
+        }
+        dialog().setTitle("Allow installing updates")
+            .setMessage("The update is downloaded and verified ("
+                    + Logic.formatUpdateBytes(pendingInstallFile.length())
+                    + ") and kept on this phone. Android needs your "
+                    + "permission for Aegis VPN to install it: tap Allow, "
+                    + "turn on \"Allow from this source\", then come back "
+                    + "\u2014 the installer opens by itself, nothing "
+                    + "downloads again.")
+            .setPositiveButton("Allow", (d, w) -> {
+                awaitingInstallPerm = true;
+                try {
+                    startActivity(UpdateChecker.installPermissionIntent(this));
+                } catch (Exception e) {
+                    awaitingInstallPerm = false;
+                    toast(e.getMessage());
+                }
+            })
+            .setNegativeButton("Later", (d, w) -> toast(
+                    "Download kept \u2014 tap Update now again when ready"))
+            .show();
+    }
+
+    /** Returning from the install-permission screen (or unlocking):
+     *  open the installer for the retained download, or honestly say
+     *  permission is still off. Runs once per return, never loops. */
+    private void resumePendingInstall(boolean fromUnlock) {
+        if (lockPending) return;
+        if (pendingInstallFile == null || pendingInstallRelease == null) {
+            // Process death after download: restore verified pending
+            // install from disk (re-verified size+SHA) instead of
+            // forcing a re-download.
+            java.io.File f = UpdateChecker.pendingInstallFile(this);
+            UpdateChecker.Release r = UpdateChecker.pendingInstallRelease(this);
+            if (f != null && r != null
+                    && Logic.compareVersions(r.tag, VERSION) > 0) {
+                pendingInstallFile = f; pendingInstallRelease = r;
+                launchOrPromptInstall();
+            }
+            return;
+        }
+        if (fromUnlock) {
+            // Download finished (or was kept) behind the lock: install
+            // now, or prompt for permission now.
+            launchOrPromptInstall();
+            return;
+        }
+        if (UpdateChecker.canInstall(this)) {
+            if (awaitingInstallPerm) launchOrPromptInstall();
+            return;
+        }
+        if (!awaitingInstallPerm) return; // Later means later: no nagging
+        awaitingInstallPerm = false;
+        dialog().setTitle("Install permission still off")
+            .setMessage("The downloaded update is still kept on this "
+                    + "phone, but Android has not allowed Aegis VPN to "
+                    + "install it yet. Allow it and come back \u2014 the "
+                    + "installer opens by itself.")
+            .setPositiveButton("Allow", (d, w) -> {
+                awaitingInstallPerm = true;
+                try {
+                    startActivity(UpdateChecker.installPermissionIntent(this));
+                } catch (Exception e) {
+                    awaitingInstallPerm = false;
+                    toast(e.getMessage());
+                }
+            })
+            .setNegativeButton("Later", null).show();
+    }
+
+    /** Onboarding seen: mark onboarded AND this version as seen, so the
+     *  next launch does not show a spurious What's New for the version
+     *  the user just installed fresh. */
+    private void finishOnboarding() {
+        prefs.edit().putBoolean("onboarded", true)
+                .putString("last_seen_version", VERSION).commit();
+        consumePendingShowUpdate();
+    }
+    private void showOnboarding() {
+        if (lockPending) { deferredLaunchPrompts = true; return; }
+        onboardingPage(0);
+    }
 
     private void onboardingPage(int page) {
-        if (isFinishing() || isDestroyed() || lockPending) return;
+        if (isFinishing() || isDestroyed()) return;
+        if (lockPending) { deferredLaunchPrompts = true; return; }
         String[] titles = {"Welcome to Aegis VPN",
                 "Your server, your choice", "Prove your IP never leaks"};
         String[] bodies = {
@@ -4305,25 +6473,31 @@ public final class MainActivity extends Activity {
                 .setMessage(bodies[page]);
         if (page < 2) {
             b.setPositiveButton("Next →", (d, w) -> onboardingPage(page + 1));
-            b.setNegativeButton("Skip", (d, w) ->
-                    prefs.edit().putBoolean("onboarded", true).apply());
+            b.setNegativeButton("Skip", (d, w) -> finishOnboarding());
         } else {
             b.setPositiveButton("Get started", (d, w) -> {
-                prefs.edit().putBoolean("onboarded", true).apply();
+                finishOnboarding();
                 if (store.list().isEmpty()) protonGuide();
             });
             b.setNeutralButton("Watch guide video", (d, w) -> {
-                prefs.edit().putBoolean("onboarded", true).apply();
+                finishOnboarding();
                 playGuideVideo(R.raw.config_guide, "Get your free config");
             });
         }
-        b.show();
+        AlertDialog dlg = b.create();
+        onboardingDialog = dlg;
+        dlg.setOnDismissListener(d -> {
+            if (onboardingDialog == dlg) onboardingDialog = null;
+        });
+        // Dismissing (back/outside) counts as seen — never nag again.
+        dlg.setOnCancelListener(d -> finishOnboarding());
+        showTracked(dlg);
     }
     private void showHelp() {
         dialog().setTitle("Help & FAQ")
             .setMessage("VPN will not connect?\n• Disconnect any other VPN (Android allows one at a time).\n• Allow the Android VPN permission.\n• Try Fastest server, or another country.\n\n"
                 + "No internet / blocked?\nThat is Kill Switch protecting you so your real IP never leaks. On Home tap Reconnect, or tap the big Disconnect — restore internet button (also in the notification, widget and Quick Settings tile). Emergency: Settings → VPN → Aegis VPN → Block connections without VPN OFF.\n\n"
-                + "Net breaks in other apps?\nEnable battery exemption + autostart guide in Settings → Background reliability.\n\n"
+                + "Net breaks in other apps?\nEnable battery exemption + autostart guide in Settings → AUTOMATION.\n\n"
                 + "Is data unlimited?\nWith Proton free profiles, yes — no daily cap, one connection at a time. Speed depends on the free server load and your line.\n\n"
                 + "Make it yours?\nSettings → Appearance & Motion: 12 UI design styles, 12 animation styles (each moves differently), accent colour, corner radius, glass opacity, font size and density — all with live preview.\n\n"
                 + "What is NOT included?\nSecure Core, streaming servers, port forwarding and dedicated IP need paid servers — this app never fakes them.")
@@ -4347,7 +6521,9 @@ public final class MainActivity extends Activity {
     }
 
     private void connectionDetails() {
-        ProfileStore.Profile active = store.byId(store.activeId());
+        Logic.UiState uiState = ctl.uiState();
+        ProfileStore.Profile active = uiState == Logic.UiState.OFF
+                ? store.byId(store.activeId()) : currentProfile();
         long age = ctl.handshakeAgeSec();
         Statistics st = ctl.statistics();
         String data = st == null ? "—"
@@ -4355,16 +6531,17 @@ public final class MainActivity extends Activity {
                 + "   ↑ " + Logic.formatBytes(st.totalTx());
         String ep = active == null ? null : Logic.configValue(active.conf, "Endpoint");
         dialog().setTitle("Connection details")
-            .setMessage("Status: " + (ctl.isTunnelUp() ? "Connected"
-                    : ctl.isBlocked() ? "Blocked (Kill Switch)" : "Disconnected")
+            .setMessage("Status: " + stateLabel(uiState)
                 + "\nProtocol: WireGuard (UDP)"
-                + "\nServer: " + (active == null ? "none selected"
+                + "\nServer" + (uiState == Logic.UiState.OFF
+                        ? " (selected)" : " (current)") + ": "
+                    + (active == null ? "none selected"
                     : active.name + (active.country.isEmpty() ? "" : " — " + active.country))
                 + "\nEndpoint: " + Logic.maskEndpoint(ep)
                 + "\nHandshake: " + (age < 0 ? "none yet" : age + "s ago")
                 + "\nSession data: " + data
-                + "\nDNS: " + AppSettings.DNS_NAMES[settings.dnsIndex()]
-                + "\nKill Switch: " + (ctl.isKillSwitchOn() ? "ON (fail-closed)" : "OFF")
+                + "\n" + effectiveDnsText()
+                + "\n" + killSwitchArmedText(false)
                 + "\nAlways-on: " + (ctl.isAlwaysOn() ? "yes" : "no")
                 + "   Block without VPN: " + (ctl.isLockdown() ? "yes" : "no")
                 + "\nNetwork: " + ctl.networkType()
@@ -4391,6 +6568,7 @@ public final class MainActivity extends Activity {
                 s.remove(trusted.get(which));
                 settings.setTrustedSsids(s);
                 toast("Removed trusted: " + trusted.get(which));
+                evaluateWifiNow();
                 refreshWifiStatus();
                 manageTrusted();
             })
@@ -4399,20 +6577,23 @@ public final class MainActivity extends Activity {
 
     private void diagnostics() {
         ProfileStore.Profile active = store.byId(store.activeId());
+        ProfileStore.Profile current = currentProfile();
         String report = "Aegis VPN diagnostics\n"
                 + "Version: " + VERSION + "\n"
                 + "Device ID: " + deviceId() + "\n"
                 + "Android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
                 + "Servers saved: " + store.list().size() + "\n"
-                + "Active server: " + (active == null ? "none"
+                + "Selected server: " + (active == null ? "none"
                     : active.name + " (" + active.country + ") endpoint "
                     + Logic.maskEndpoint(Logic.configValue(active.conf, "Endpoint"))) + "\n"
-                + "Tunnel up: " + ctl.isTunnelUp() + "  Blocked: " + ctl.isBlocked() + "\n"
-                + "Kill Switch: " + ctl.isKillSwitchOn()
+                + "Current server: " + (current == null ? "none" : current.name) + "\n"
+                + "State: " + stateLabel(ctl.uiState())
+                + "  Tunnel up: " + ctl.isTunnelUp() + "  Blocked: " + ctl.isBlocked() + "\n"
+                + killSwitchArmedText(false)
                 + "  Always-on: " + ctl.isAlwaysOn() + "  Lockdown: " + ctl.isLockdown() + "\n"
                 + "Handshake age: " + ctl.handshakeAgeSec() + "s\n"
                 + "Network: " + ctl.networkType() + "\n"
-                + "DNS: " + AppSettings.DNS_NAMES[settings.dnsIndex()]
+                + effectiveDnsText()
                 + "  MTU: " + (settings.mtu() > 0 ? settings.mtu() : "auto 1420") + "\n"
                 + "Battery exempt: " + isBatteryExempt() + "\n"
                 + "Last error: " + (ctl.lastError() == null ? "none" : ctl.lastError()) + "\n"
@@ -4425,15 +6606,11 @@ public final class MainActivity extends Activity {
 
     private void scanQrCamera() {
         try {
-            android.content.ContentValues cv = new android.content.ContentValues();
-            cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,
-                    "shahriar-vpn-qr-" + System.currentTimeMillis() + ".jpg");
-            cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            qrCamUri = getContentResolver().insert(
-                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            // No EXTRA_OUTPUT to MediaStore: the photo (private key!)
+            // never enters the gallery. Camera returns a thumbnail,
+            // which is written to cacheDir, decoded, then deleted.
+            deleteQrCamFile();
             Intent i = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
-            if (qrCamUri != null)
-                i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, qrCamUri);
             startActivityForResult(i, REQ_QR_CAM);
         } catch (Exception e) {
             toast("Camera not available: " + e.getMessage()
@@ -4443,20 +6620,35 @@ public final class MainActivity extends Activity {
 
     private interface NumCb { void onValue(int v); }
 
-    private void numberDialog(String title, int current, NumCb cb) {
+    private void numberDialog(String title, int current, int min, int max, NumCb cb) {
         EditText input = styledInput("Number", String.valueOf(current));
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setSelection(input.getText().length());
         LinearLayout box = dialogBox();
+        box.addView(tv("Allowed: " + min + "–" + max
+                + " (values outside are clamped to this range).",
+                13, Ui.MUTED, false));
         box.addView(input);
-        dialog().setTitle(title).setView(box)
-                .setPositiveButton("Save", (d, w) -> {
+        AlertDialog dlg = dialog().setTitle(title).setView(scrollable(box))
+                .setPositiveButton("Save", null)
+                .setNegativeButton("Cancel", null).create();
+        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String raw = input.getText().toString().trim();
+                    int val;
                     try {
-                        int v = Integer.parseInt(input.getText().toString().trim());
-                        cb.onValue(Math.max(0, v));
-                        toast("Saved — applies on next connect");
-                    } catch (Exception e) { toast("Enter a number"); }
-                })
-                .setNegativeButton("Cancel", null).show();
+                        val = Integer.parseInt(raw);
+                    } catch (Exception e) {
+                        toast("Enter a whole number between " + min + " and " + max);
+                        return; // dialog stays open for correction
+                    }
+                    int clamped = Math.max(min, Math.min(max, val));
+                    if (clamped != val)
+                        toast("Clamped to " + clamped + " (allowed " + min + "–" + max + ")");
+                    cb.onValue(clamped);
+                    toast("Saved — applies on next connect");
+                    dlg.dismiss();
+                }));
+        showTracked(dlg);
     }
 }

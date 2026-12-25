@@ -24,30 +24,44 @@ public final class VpnTileService extends TileService {
         if (Build.VERSION.SDK_INT >= 29)
             tile.setSubtitle(state == Logic.UiState.CONNECTED ? "Connected"
                     : state == Logic.UiState.RECONNECTING ? "Reconnecting"
+                    : state == Logic.UiState.WARNING ? "Warning — not blocked"
                     : state == Logic.UiState.BLOCKED ? "Blocked — tap to restore"
-                    : state == Logic.UiState.PAUSED ? "Paused" : "Off");
-        try { tile.setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher)); }
+                    : state == Logic.UiState.PAUSED ? "Paused — tap to resume" : "Off");
+        try { tile.setIcon(Icon.createWithResource(this, R.drawable.ic_notification)); }
         catch (Exception ignored) { }
         tile.updateTile();
     }
 
+    private void openApp() {
+        Intent i = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (Build.VERSION.SDK_INT >= 34) {
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    this, 0, i, android.app.PendingIntent.FLAG_IMMUTABLE);
+            startActivityAndCollapse(pi);
+        } else {
+            startActivityAndCollapse(i);
+        }
+    }
+
     @Override public void onClick() {
         VpnController ctl = VpnController.get(this);
-        if (Logic.hasDisconnectRestore(ctl.uiState())) {
+        // Paused: internet is already restored, so tap resumes (it used
+        // to fully disconnect, losing desired/auto-resume). Disconnect
+        // stays available in the notification/app while paused.
+        // Consent revoked while paused: resume cannot tunnel or
+        // blackhole, so open the app to re-grant it instead of
+        // silently failing behind the tile.
+        if (ctl.uiState() == Logic.UiState.PAUSED) {
+            if (VpnService.prepare(this) != null) openApp();
+            else ctl.resumeNow();
+        } else if (Logic.hasDisconnectRestore(ctl.uiState())) {
             ctl.disconnectAndRestore();
         } else {
             ProfileStore store = new ProfileStore(this);
             ProfileStore.Profile p = store.byId(store.activeId());
             if (p == null || VpnService.prepare(this) != null) {
-                Intent i = new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                if (Build.VERSION.SDK_INT >= 34) {
-                    android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
-                            this, 0, i, android.app.PendingIntent.FLAG_IMMUTABLE);
-                    startActivityAndCollapse(pi);
-                } else {
-                    startActivityAndCollapse(i);
-                }
+                openApp();
                 return;
             }
             ctl.connect(p);

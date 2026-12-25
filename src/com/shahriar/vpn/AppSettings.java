@@ -25,7 +25,7 @@ public final class AppSettings {
         prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
     }
 
-    public int dnsIndex() { return prefs.getInt("dns_index", 0); }
+    public int dnsIndex() { return Math.max(0, Math.min(DNS_VALUES.length - 1, prefs.getInt("dns_index", 0))); }
     public void setDnsIndex(int i) {
         // Choosing a preset clears custom DNS, else preset silently does nothing.
         prefs.edit().putInt("dns_index", Math.max(0, Math.min(DNS_VALUES.length - 1, i)))
@@ -33,7 +33,9 @@ public final class AppSettings {
     }
     public String dnsValue() {
         String custom = prefs.getString("custom_dns", "");
-        if (custom != null && !custom.isEmpty()) return custom;
+        // Corrupt/imported custom DNS must never reach the tunnel config.
+        if (custom != null && !custom.isEmpty() && Logic.validDnsList(custom))
+            return custom;
         int i = dnsIndex();
         return (i >= 0 && i < DNS_VALUES.length) ? DNS_VALUES[i] : "";
     }
@@ -51,7 +53,7 @@ public final class AppSettings {
     public void setAccentCustom(int c){prefs.edit().putInt("accent_custom",c).apply();}
     public int cornerRadius(){return Math.max(0,Math.min(3,prefs.getInt("corner_radius",1)));}
     public void setCornerRadius(int v){prefs.edit().putInt("corner_radius",Math.max(0,Math.min(3,v))).apply();}
-    public int glassOpacity(){return prefs.getInt("glass_opacity",-1);}
+    public int glassOpacity(){int v=prefs.getInt("glass_opacity",-1);return v<0?-1:Math.max(60,Math.min(255,v));}
     public void setGlassOpacity(int v){prefs.edit().putInt("glass_opacity",v<0?-1:Math.max(60,Math.min(255,v))).apply();}
     public int fontScale(){return Math.max(0,Math.min(3,prefs.getInt("font_scale",1)));}
     public void setFontScale(int v){prefs.edit().putInt("font_scale",Math.max(0,Math.min(3,v))).apply();}
@@ -88,16 +90,25 @@ public final class AppSettings {
     public boolean screenshotProtect(){return prefs.getBoolean("screenshot_protect",false);}
     public void setScreenshotProtect(boolean b){prefs.edit().putBoolean("screenshot_protect",b).apply();}
     public boolean autoMobile(){return prefs.getBoolean("auto_mobile",false);}
-    public void setAutoMobile(boolean b){prefs.edit().putBoolean("auto_mobile",b).apply();}
-    public int dataAlertMb(){return prefs.getInt("data_alert_mb",0);}
-    public void setDataAlertMb(int v){prefs.edit().putInt("data_alert_mb",Math.max(0,v)).apply();}
-    public int appLockTimeoutMin(){return prefs.getInt("app_lock_timeout",0);}
-    public void setAppLockTimeoutMin(int v){prefs.edit().putInt("app_lock_timeout",v).apply();}
+    public void setAutoMobile(boolean b){
+        SharedPreferences.Editor e=prefs.edit().putBoolean("auto_mobile",b);
+        // Explicitly enabling automation after Disconnect-restore is a
+        // new instruction: clear the explicit-off suppression, else the
+        // feature the user just turned on would be dead until a manual
+        // connect. (Kill switch re-arms; no blackhole while simply off.)
+        if(b)e.putBoolean("auto_connect_suppressed",false)
+                .putBoolean("kill_suspended",false);
+        e.apply();
+    }
+    public int dataAlertMb(){return Math.max(0,Math.min(1000000,prefs.getInt("data_alert_mb",0)));}
+    public void setDataAlertMb(int v){prefs.edit().putInt("data_alert_mb",Math.max(0,Math.min(1000000,v))).apply();}
+    public int appLockTimeoutMin(){return Math.max(0,Math.min(1440,prefs.getInt("app_lock_timeout",0)));}
+    public void setAppLockTimeoutMin(int v){prefs.edit().putInt("app_lock_timeout",Math.max(0,Math.min(1440,v))).apply();}
 
-    public int mtu() { return prefs.getInt("mtu", 0); }
+    public int mtu() { int v = prefs.getInt("mtu", 0); return v <= 0 ? 0 : Math.max(576, Math.min(1500, v)); }
     public void setMtu(int v) { prefs.edit().putInt("mtu",
             v <= 0 ? 0 : Math.max(576, Math.min(1500, v))).apply(); }
-    public int keepalive() { return prefs.getInt("keepalive", 0); }
+    public int keepalive() { return Math.max(0, Math.min(600, prefs.getInt("keepalive", 0))); }
     public void setKeepalive(int v) { prefs.edit().putInt("keepalive",
             Math.max(0, Math.min(600, v))).apply(); }
 
@@ -111,7 +122,12 @@ public final class AppSettings {
     public boolean autoFailover() { return prefs.getBoolean("auto_failover", true); }
     public void setAutoFailover(boolean b) { prefs.edit().putBoolean("auto_failover", b).apply(); }
     public boolean startOnBoot() { return prefs.getBoolean("start_on_boot", false); }
-    public void setStartOnBoot(boolean b) { prefs.edit().putBoolean("start_on_boot", b).apply(); }
+    public void setStartOnBoot(boolean b) {
+        SharedPreferences.Editor e = prefs.edit().putBoolean("start_on_boot", b);
+        if (b) e.putBoolean("auto_connect_suppressed", false)
+                .putBoolean("kill_suspended", false);
+        e.apply();
+    }
     /** All-day mode preset: real switches only — auto-failover/reconnect,
      *  start on boot, status notification. Battery exemption is prompted
      *  separately because Android requires the user's own tap. */
@@ -120,12 +136,19 @@ public final class AppSettings {
         SharedPreferences.Editor e = prefs.edit().putBoolean("all_day_mode", b);
         if (b) e.putBoolean("auto_failover", true)
                 .putBoolean("start_on_boot", true)
+                .putBoolean("auto_connect_suppressed", false)
+                .putBoolean("kill_suspended", false)
                 .putBoolean("status_notification", true);
         e.apply();
     }
 
     public boolean autoWifi() { return prefs.getBoolean("auto_wifi", false); }
-    public void setAutoWifi(boolean b) { prefs.edit().putBoolean("auto_wifi", b).apply(); }
+    public void setAutoWifi(boolean b) {
+        SharedPreferences.Editor e = prefs.edit().putBoolean("auto_wifi", b);
+        if (b) e.putBoolean("auto_connect_suppressed", false)
+                .putBoolean("kill_suspended", false);
+        e.apply();
+    }
 
     public Set<String> trustedSsids() {
         return new HashSet<>(prefs.getStringSet("trusted_ssids", new HashSet<>()));
@@ -135,21 +158,25 @@ public final class AppSettings {
     }
 
     public String applyTo(String conf) {
-        // Tuned defaults: keepalive 25s keeps NAT mappings alive on mobile
-        // networks (fewer silent drops); auto-MTU 1420 (WireGuard standard for a 1500 path;
-        // the old forced 1280 added ~11% packet overhead and slowed
-        // throughput). User values always win; 1280 stays available
-        // in Settings for paths that fragment.
-        int ka = keepalive() > 0 ? keepalive() : 25;
-        int m = mtu() > 0 ? mtu() : (autoMtu() ? 1420 : 0);
+        // Profile values win when the user setting is 0 (= profile):
+        // forcing keepalive 25 / MTU 1420 over a provider-tuned profile
+        // broke exactly the configs those values were tuned for. Defaults
+        // are only filled in when the profile itself omits them.
+        int ka = keepalive();
+        if (ka == 0 && !Logic.allPeersHave(conf, "PersistentKeepalive"))
+            ka = 25; // NAT mappings alive on mobile; profile silent
+        int m = mtu();
+        if (m == 0 && autoMtu() && Logic.configValue(conf, "MTU") == null)
+            m = 1420; // WireGuard standard for a 1500 path, profile silent
         String dns = dnsValue();
         String profileDns = Logic.configValue(conf, "DNS");
         if (dns.isEmpty() && (profileDns == null || profileDns.isEmpty()))
             dns = "1.1.1.1, 1.0.0.1"; // fast resolver, always through tunnel
-        if (lanBypass() && dns.isEmpty() && profileDns != null
-                && (profileDns.startsWith("10.") || profileDns.startsWith("192.168.")
-                    || profileDns.startsWith("172.")))
-            dns = "1.1.1.1, 1.0.0.1"; // private DNS is LAN-bypassed; use tunnel DNS
+        String effectiveDns = dns.isEmpty() ? profileDns : dns;
+        if (lanBypass() && Logic.dnsListHasPrivate(effectiveDns))
+            // Private resolver (10/8, 172.16/12, 192.168/16, CGNAT, ULA…)
+            // is LAN-bypassed and would leak/fail: use tunnel DNS.
+            dns = "1.1.1.1, 1.0.0.1";
         return Logic.applySettings(conf, dns, m, ka, lanBypass(), blockIpv6());
     }
 

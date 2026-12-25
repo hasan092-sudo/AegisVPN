@@ -25,8 +25,52 @@ public final class VpnGuardianService extends Service {
     public static final String ACTION_START = "com.shahriar.vpn.GUARDIAN_START";
     public static final String ACTION_STOP = "com.shahriar.vpn.GUARDIAN_STOP";
     private static volatile boolean running = false;
+    private static volatile VpnGuardianService instance = null;
 
     public static boolean isRunning() { return running; }
+
+    /** Refresh the guardian's own FGS notification in place. It was
+     *  built once in onStartCommand and went stale (e.g. "Connected"
+     *  while blocked/paused) because Notify.update posts a different
+     *  notification ID. Called by VpnController on state change only. */
+    public static void refresh() {
+        VpnGuardianService inst = instance;
+        if (inst == null || !running) return;
+        try {
+            NotificationManager nm = (NotificationManager)
+                    inst.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(11, inst.notification());
+        } catch (Exception e) {
+            AppLog.log(inst, "Guardian notification refresh failed: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Guardian is needed while: VPN wanted (incl. timed/trusted
+     *  pause), traffic blackholed (kill-switch test / drop), or
+     *  start-on-boot not overridden by an explicit Disconnect-restore.
+     *  Start-on-boot alone must not resurrect the guardian (and via
+     *  recovery, the VPN) after the user explicitly disconnected. */
+    static boolean needed(Context ctx) {
+        android.content.SharedPreferences pr =
+                ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
+        if (pr.getBoolean("desired_connected", false)) return true;
+        if (BlackholeService.isRunning()) return true;
+        // Kill-switch-test drop: desired=false, automation suppressed,
+        // but kill switch armed (not suspended) and about to block.
+        // Marker first (authoritative), inference for pre-marker state.
+        if (pr.getBoolean("kill_test_block", false)
+                && !pr.getBoolean("kill_suspended", false)
+                && pr.getBoolean("killswitch", true)) return true;
+        if (!pr.contains("kill_test_block")
+                && pr.getBoolean("auto_connect_suppressed", false)
+                && !pr.getBoolean("kill_suspended", false)
+                && pr.getBoolean("killswitch", true)) return true;
+        boolean explicitOff = pr.getBoolean("auto_connect_suppressed", false)
+                || (pr.getBoolean("kill_suspended", false)
+                        && !pr.getBoolean("desired_connected", false));
+        return pr.getBoolean("start_on_boot", false) && !explicitOff;
+    }
 
     public static void start(Context ctx) {
         Intent i = new Intent(ctx, VpnGuardianService.class).setAction(ACTION_START);
@@ -39,27 +83,18 @@ public final class VpnGuardianService extends Service {
     }
 
     public static void stop(Context ctx) {
-        try {
-            ctx.startService(new Intent(ctx, VpnGuardianService.class)
-                    .setAction(ACTION_STOP));
-        } catch (Exception ignored) { }
+        // stopService only: startService(ACTION_STOP) from background can
+        // throw or revive a dead service just to kill it.
+        running = false;
         try { ctx.stopService(new Intent(ctx, VpnGuardianService.class)); }
-        catch (Exception ignored) { }
+        catch (Exception e) {
+            AppLog.log(ctx, "Guardian stop failed: "
+                    + e.getClass().getSimpleName());
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            running = false;
-            stopForeground(true);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (!getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
-                .getBoolean("desired_connected", false)
-                && !getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
-                .getBoolean("start_on_boot", false)) {
-            running = false; stopSelf(); return START_NOT_STICKY;
-        }
+        // FGS contract: startForeground FIRST, then decide to stop.
         running = true;
         try { startForeground(11, notification()); }
         catch (Exception e) {
@@ -69,6 +104,18 @@ public final class VpnGuardianService extends Service {
             // the process (that would kill the tunnel too).
             running = false; stopSelf(); return START_NOT_STICKY;
         }
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            running = false;
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        instance = this;
+        if (!needed(this)) {
+            running = false;
+            stopForeground(true);
+            stopSelf(); return START_NOT_STICKY;
+        }
         // Creating the controller starts the watchdog + recovery check.
         VpnController.get(this).onGuardianStarted();
         return START_STICKY;
@@ -76,9 +123,9 @@ public final class VpnGuardianService extends Service {
 
     @Override public void onTaskRemoved(Intent rootIntent) {
         // User swiped the app away: stay alive, verify tunnel health now.
-        boolean desired = getSharedPreferences("shahriar_vpn", MODE_PRIVATE)
-                .getBoolean("desired_connected", false);
-        if (desired) {
+        // Keep guarding while paused/blocked too: swipe-away during a
+        // kill-switch block or pause must not kill auto-resume/recovery.
+        if (needed(this)) {
             AppLog.log(this, "App swiped away — guardian keeping VPN alive");
             start(this);
             VpnController.get(this).recoverIfNeeded("swipe-away");
@@ -92,6 +139,8 @@ public final class VpnGuardianService extends Service {
 
     @Override public void onDestroy() {
         running = false;
+        if (instance == this) instance = null;
+        try { stopForeground(true); } catch (Exception ignored) { }
         super.onDestroy();
     }
 
@@ -111,10 +160,48 @@ public final class VpnGuardianService extends Service {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Intent dis = new Intent(this, Notify.ActionReceiver.class)
                 .setAction(Notify.ACTION_DISCONNECT);
-        return nb.setContentTitle("Aegis VPN — protecting your connection")
-                .setContentText("Keeping the VPN connected in the background. "
-                        + "Tap Disconnect to restore normal internet.")
-                .setSmallIcon(R.mipmap.ic_launcher)
+        // Truthful text per actual state — never "protecting" while
+        // paused, blocked or fail-open.
+        Logic.UiState state;
+        try { state = VpnController.get(this).uiState(); }
+        catch (Exception e) { state = Logic.UiState.RECONNECTING; }
+        String title, text;
+        switch (state) {
+            case CONNECTED:
+                title = "Aegis VPN — Connected";
+                text = "VPN tunnel is up. Tap Disconnect to restore "
+                        + "normal internet (real IP will be visible).";
+                break;
+            case PAUSED:
+                title = "Aegis VPN — Paused";
+                text = "VPN is paused — your real IP is visible. "
+                        + "Resume, or tap Disconnect.";
+                break;
+            case BLOCKED:
+                title = "Aegis VPN — Blocked by Kill Switch";
+                text = "Internet is blocked on purpose so your real IP "
+                        + "never leaks. Reconnect, or tap Disconnect to "
+                        + "restore internet.";
+                break;
+            case WARNING:
+                title = "Aegis VPN — Kill Switch warning";
+                text = "VPN is down and traffic is NOT blocked — your "
+                        + "real IP may be visible. Reconnect now.";
+                break;
+            case OFF:
+                title = "Aegis VPN — Off";
+                text = "VPN is off — your real IP is visible.";
+                break;
+            default:
+                title = "Aegis VPN — Reconnecting";
+                text = "Reconnecting safely. Tap Disconnect to restore "
+                        + "normal internet.";
+                break;
+        }
+        nb.setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setSmallIcon(R.drawable.ic_notification)
                 .setOngoing(true)
                 .setContentIntent(PendingIntent.getActivity(this, 30, open,
                         PendingIntent.FLAG_UPDATE_CURRENT
@@ -123,7 +210,18 @@ public final class VpnGuardianService extends Service {
                         "Disconnect — restore internet",
                         PendingIntent.getBroadcast(this, 31, dis,
                                 PendingIntent.FLAG_UPDATE_CURRENT
-                                        | PendingIntent.FLAG_IMMUTABLE)).build())
-                .build();
+                                        | PendingIntent.FLAG_IMMUTABLE)).build());
+        if (state == Logic.UiState.BLOCKED || state == Logic.UiState.WARNING
+                || state == Logic.UiState.RECONNECTING
+                || state == Logic.UiState.PAUSED) {
+            Intent rec = new Intent(this, Notify.ActionReceiver.class)
+                    .setAction(Notify.ACTION_RECONNECT);
+            nb.addAction(new Notification.Action.Builder(null,
+                    state == Logic.UiState.PAUSED ? "Resume now" : "Reconnect",
+                    PendingIntent.getBroadcast(this, 32, rec,
+                            PendingIntent.FLAG_UPDATE_CURRENT
+                                    | PendingIntent.FLAG_IMMUTABLE)).build());
+        }
+        return nb.build();
     }
 }

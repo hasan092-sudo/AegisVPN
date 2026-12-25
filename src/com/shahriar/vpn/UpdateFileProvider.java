@@ -18,19 +18,31 @@ public final class UpdateFileProvider extends ContentProvider {
         String name = uri.getLastPathSegment();
         if (name == null) return null;
         name = name.replaceAll("[^A-Za-z0-9._-]", "_");
-        if (!name.endsWith(".apk")) return null;
-        File f = new File(UpdateChecker.updateDir(getContext()), name);
-        return f.exists() ? f : null;
+        // Case-insensitive: an asset named "...APK" is picked and
+        // downloaded as an APK, so the provider must serve it too.
+        if (!Logic.isApkFileName(name)) return null;
+        try {
+            File dir = UpdateChecker.updateDir(getContext());
+            File f = new File(dir, name);
+            if (!dir.getCanonicalPath().equals(
+                    f.getCanonicalFile().getParent())) return null;
+            return f.isFile() ? f : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
     @Override public boolean onCreate() { return true; }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode)
             throws FileNotFoundException {
+        if (!"r".equals(mode)) // read-only, always
+            throw new FileNotFoundException("read-only: " + uri);
         File f = fileFor(uri);
         if (f == null) throw new FileNotFoundException(String.valueOf(uri));
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
     @Override public String getType(Uri uri) {
-        return "application/vnd.android.package-archive";
+        return fileFor(uri) == null ? null
+                : "application/vnd.android.package-archive";
     }
     @Override public Cursor query(Uri uri, String[] projection, String sel,
                                   String[] args, String sort) {

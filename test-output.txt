@@ -494,7 +494,7 @@ ok - ping hist parse
 ok - zip conf ok
 ok - zip traversal rejected
 ok - zip non-conf rejected
-ok - encrypted backup header
+ok - encrypted backup header v2
 ok - encrypted backup round-trip
 ok - encrypted backup wrong password fails
 ok - contrast black/white ~21
@@ -545,7 +545,11 @@ ok - empty tag no update
 ok - apk asset prefers AegisVPN
 ok - no apk asset -1
 ok - format bytes
-ok - sha256 extracted from notes
+ok - sha256 labelled for exact apk extracted
+ok - sha256sum form tied to apk extracted
+ok - unlabelled-filename sha rejected fail-closed
+ok - sha for different file rejected
+ok - bare hash near filename rejected
 ok - no hash empty
 ok - launch check throttle 6h
 ok - pinned defaults Smooth + Aegis
@@ -584,6 +588,7 @@ ok - whats new after update
 ok - whats new only once
 ok - fresh install no whats new
 ok - pre-feature user gets whats new
+ok - fresh install second launch no spurious whats new
 ok - migration keeps Device ID
 ok - migration keeps guide ticks
 ok - migration keeps usage
@@ -835,4 +840,113 @@ ok - realistic preview cards
 ok - no placeholder preview
 ok - no placeholder preview
 ok - no placeholder preview
-ALL 837 TESTS PASSED
+ok - warning disconnect-restore
+ok - warning reconnect
+ok - warning IP label honest
+ok - suppressed timed pause
+ok - suppressed trusted pause
+ok - suppressed explicit off
+ok - desired overrides suspended flag
+ok - expired pause not suppressed
+ok - fail-open warning
+ok - blocked not warning
+ok - tunnel up not warning
+ok - off not warning
+ok - paused not warning
+ok - connecting not warning
+ok - revoked warning
+ok - backoff jitter min
+ok - backoff jitter range
+ok - backoff jitter clamped
+ok - session full window
+ok - session half window
+ok - session outside window
+ok - second peer bad key rejected
+ok - endpoint port range
+ok - endpoint missing port
+ok - address octet validated
+ok - address prefix validated
+ok - allowedips validated
+ok - dns hostname rejected in config
+ok - ipv6 dns accepted in config
+ok - 43-char key rejected
+ok - 32-byte key accepted
+ok - ipv6 endpoint port
+ok - port zero rejected
+ok - duplicate trailing dot/case normalised
+ok - different private key not duplicate
+ok - different address not duplicate
+ok - duplicate key hides private key
+ok - ipv6 dns list valid
+ok - bad ipv6 dns rejected
+ok - 172.16/12 private
+ok - 172.32 public not private
+ok - CGNAT range exact
+ok - ipv6 private dns
+ok - public ipv6 dns
+ok - dns list private detected
+ok - lan bypass ipv6 tunnelled when block off
+ok - ipv6 appended before comment
+ok - all peers have keepalive
+ok - missing keepalive detected
+ok - backup v2 600k params in format
+ok - backup v2 roundtrip
+ok - backup weakened iterations rejected
+ok - backup short salt rejected
+ok - json escaped quote
+ok - json escaped newline
+ok - json unicode escape
+ok - json numeric field
+ok - parseIpInfo rejects garbage IP
+ok - parseIpInfo valid IP
+ok - log redacts ipv6 compressed
+ok - log redacts hostname
+ok - log keeps time
+ok - log keeps version
+ok - ssid case exact
+ok - alarm due preserved on reschedule
+ok - missed alarm fires soon not tomorrow
+ok - first alarm in 15 min
+ok - clock-skew alarm reset
+ok - cached update shown on launch despite recent fetch
+ok - box shown within 6h throttles launch
+ok - box throttle expires after 6h
+ok - skipped cache does not show, check due fetches
+ok - no cache + recent check = no launch fetch
+ok - notification tap always fetches
+ok - box-shown throttle is per version
+ok - matching part resumes
+ok - complete part verified not discarded
+ok - identity mismatch part discarded
+ok - oversize part discarded
+ok - part identity tag/url/size match
+ok - part identity url mismatch
+ok - part identity etag mismatch
+ok - legacy part without identity discarded
+ok - content-range exact resume ok
+ok - content-range wrong start rejected
+ok - content-range wrong total rejected
+ok - content-range missing/garbage rejected
+ok - content-range unknown total ok
+ok - restore tab after real update
+ok - cancelled install no restore tab
+ok - same-version reinstall no restore tab
+ok - stale pending no restore tab
+ok - no pending no restore tab
+ok - intent token match strict
+ok - shortcut string/boolean extras both read
+ok - api33 permission denied blocked
+ok - notifications off in settings blocked
+ok - notifications allowed not blocked
+ok - pre-33 no runtime permission needed
+ok - strict sha hex
+ok - sha matches strict
+ok - apk filename case
+ok - update size cap
+ok - update url allowlist
+ok - extract labelled sha
+ok - extract sha no substring filename
+ok - bounded read ok
+ok - bounded read overflow throws
+ok - changelog top v1.9.7
+ALL 951 TESTS PASSED

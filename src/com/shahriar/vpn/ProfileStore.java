@@ -26,10 +26,15 @@ public final class ProfileStore {
 
     private static final Object LOCK = new Object();
     private static List<Profile> cache; // invalidated on add/save/delete
+    /** A WireGuard config is ~1 KB; anything huge is corrupt/hostile. */
+    public static final int MAX_CONF_BYTES = 256 * 1024;
+    private static final int MAX_CACHED_PROFILES = 500;
     private final File dir;
     private final SharedPreferences prefs;
+    private final Context app;
 
     public ProfileStore(Context ctx) {
+        app = ctx.getApplicationContext();
         dir = new File(ctx.getFilesDir(), "profiles");
         if (!dir.exists()) dir.mkdirs();
         prefs = ctx.getSharedPreferences("shahriar_vpn", Context.MODE_PRIVATE);
@@ -56,6 +61,11 @@ public final class ProfileStore {
         java.util.Arrays.sort(files);
         for (File f : files) {
             try {
+                if (f.length() > MAX_CONF_BYTES) {
+                    AppLog.log(app, "Profile file too large, skipped: "
+                            + f.getName() + " (" + f.length() + " bytes)");
+                    continue;
+                }
                 Profile p = new Profile();
                 p.id = f.getName().replace(".conf", "");
                 p.conf = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
@@ -64,7 +74,11 @@ public final class ProfileStore {
                 // Corrupt meta must not make the whole profile vanish.
                 if (mf.exists()) try (FileInputStream in = new FileInputStream(mf)) {
                     meta.load(in);
-                } catch (Exception ignored) { meta.clear(); }
+                } catch (Exception e) {
+                    meta.clear();
+                    AppLog.log(app, "Corrupt profile meta (kept profile "
+                            + "with defaults): " + p.id);
+                }
                 p.name = meta.getProperty("name", p.id);
                 p.country = meta.getProperty("country", "");
                 p.favourite = Boolean.parseBoolean(meta.getProperty("favourite","false"));
@@ -72,12 +86,21 @@ public final class ProfileStore {
                 p.inPool = Boolean.parseBoolean(meta.getProperty("pool","true"));
                 p.tag = meta.getProperty("tag", "");
                 out.add(p);
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+                AppLog.log(app, "Corrupt/unreadable profile skipped: "
+                        + f.getName() + " (" + e.getClass().getSimpleName() + ")");
+            }
         }
         out.sort((a,b)-> a.favourite!=b.favourite ? (a.favourite?-1:1)
                 : a.order!=b.order ? Integer.compare(a.order,b.order) : a.id.compareTo(b.id));
-        cache = new ArrayList<>();
-        for (Profile p : out) cache.add(copy(p));
+        if (out.size() <= MAX_CACHED_PROFILES) {
+            cache = new ArrayList<>();
+            for (Profile p : out) cache.add(copy(p));
+        } else {
+            cache = null; // cap: never pin an unbounded profile cache
+            AppLog.log(app, "Profile cache skipped: " + out.size()
+                    + " profiles over cap");
+        }
         return out;
       }
     }
@@ -105,6 +128,9 @@ public final class ProfileStore {
       synchronized (LOCK) {
         if (p.id == null || !p.id.matches("shahriar\\d+"))
             throw new java.io.IOException("bad profile id");
+        if (p.conf == null
+                || p.conf.getBytes(StandardCharsets.UTF_8).length > MAX_CONF_BYTES)
+            throw new java.io.IOException("profile config too large");
         write(new File(dir, p.id + ".conf"), p.conf);
         Properties meta = new Properties();
         meta.setProperty("name", p.name == null ? p.id : p.name);
@@ -124,13 +150,22 @@ public final class ProfileStore {
       }
     }
 
+    /** Raw delete. Callers deleting the active/connecting profile must
+     *  go through VpnController.deleteProfile (disconnects first). */
     public void delete(Profile p) {
       synchronized (LOCK) {
         if (p.id == null || !p.id.matches("shahriar\\d+")) return;
-        new File(dir, p.id + ".conf").delete();
+        boolean wasActive = p.id.equals(activeId());
+        if (!new File(dir, p.id + ".conf").delete())
+            AppLog.log(app, "Profile conf delete failed: " + p.id);
         new File(dir, p.id + ".meta").delete();
         cache = null;
-        if (p.id.equals(activeId())) prefs.edit().remove("active").commit();
+        SharedPreferences.Editor e = prefs.edit()
+                .remove("ping_" + p.id).remove("ping_at_" + p.id);
+        if (wasActive) e.remove("active");
+        if (p.id.equals(prefs.getString("tunnel_profile", null)))
+            e.remove("tunnel_profile");
+        e.commit();
       }
     }
 

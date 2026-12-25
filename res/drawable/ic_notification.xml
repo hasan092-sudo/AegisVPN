@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome status-bar icon: white A-shield silhouette on transparent.
+     Notification small icons must be monochrome; the full-colour launcher
+     icon renders as a blob in the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,1.8 L20,4.6 L20,11 C20,16.2 16.8,20.4 12,22.2 C7.2,20.4 4,16.2 4,11 L4,4.6 Z
+            M12,6.2 L16.4,17.4 L14.1,17.4 L13.3,15 L10.7,15 L9.9,17.4 L7.6,17.4 Z
+            M12,9.8 L11.3,12.9 L12.7,12.9 Z" />
+</vector>

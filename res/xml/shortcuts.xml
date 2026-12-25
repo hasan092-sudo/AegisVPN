@@ -1,42 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <shortcut
-        android:shortcutId="connect"
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="@string/sc_connect_short"
-        android:shortcutLongLabel="@string/sc_connect_long">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="com.shahriar.vpn"
-            android:targetClass="com.shahriar.vpn.MainActivity">
-            <extra android:name="connect" android:value="true" />
-        </intent>
-    </shortcut>
-    <shortcut
-        android:shortcutId="servers"
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="@string/sc_servers_short"
-        android:shortcutLongLabel="@string/sc_servers_long">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="com.shahriar.vpn"
-            android:targetClass="com.shahriar.vpn.MainActivity">
-            <extra android:name="tab" android:value="profiles" />
-        </intent>
-    </shortcut>
-    <shortcut
-        android:shortcutId="killtest"
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="@string/sc_kill_short"
-        android:shortcutLongLabel="@string/sc_kill_long">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="com.shahriar.vpn"
-            android:targetClass="com.shahriar.vpn.MainActivity">
-            <extra android:name="tab" android:value="tools" />
-        </intent>
-    </shortcut>
-</shortcuts>
+<!-- All shortcuts are DYNAMIC (MainActivity.publishDynamicShortcuts):
+     static XML extras cannot carry the per-install token that guards
+     the exported activity, so static entries would be dead. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android" />

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <corners android:radius="14dp" />
-    <gradient android:startColor="#8B7CFF" android:endColor="#38E1D4" android:angle="0" />
+    <!-- Aegis cyan-mint brand gradient (ACCENT2 -> ACCENT, dark palette) -->
+    <gradient android:startColor="#22C8E5" android:endColor="#2EE6A8" android:angle="0" />
 </shape>

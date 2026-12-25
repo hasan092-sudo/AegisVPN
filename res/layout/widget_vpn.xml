@@ -21,7 +21,7 @@
         android:layout_marginTop="12dp"
         android:background="@drawable/widget_btn"
         android:text="Connect"
-        android:textColor="#FFFFFF"
+        android:textColor="#04120C"
         android:textStyle="bold"
         android:textAllCaps="false" />
 </LinearLayout>

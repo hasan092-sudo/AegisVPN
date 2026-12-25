@@ -382,7 +382,7 @@ public final class TestMain {
         check(!Logic.zipEntryIsConf("../evil.conf"), "zip traversal rejected");
         check(!Logic.zipEntryIsConf("readme.txt"), "zip non-conf rejected");
         String enc = Logic.encryptBackup("{\"app\":\"AegisVPN\"}", "secret123");
-        check(enc.startsWith("AEGIS-ENC-1"), "encrypted backup header");
+        check(enc.startsWith("AEGIS-ENC-2"), "encrypted backup header v2");
         check(Logic.decryptBackup(enc, "secret123").contains("AegisVPN"),
                 "encrypted backup round-trip");
         boolean wrongPwFailed = false;
@@ -487,11 +487,25 @@ public final class TestMain {
                 && Logic.pickApkAsset(null)==-1, "no apk asset -1");
         check(Logic.formatUpdateBytes(17*1048576L).equals("17.0 MB")
                 && Logic.formatUpdateBytes(0).equals("unknown size"), "format bytes");
-        check(Logic.extractSha256("SHA-256: ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789")
-                .equals("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
-                "sha256 extracted from notes");
-        check(Logic.extractSha256("no hash here").isEmpty()
-                && Logic.extractSha256(null).isEmpty(), "no hash empty");
+        String hash64 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        check(Logic.extractSha256("SHA-256 (AegisVPN-v1.9.7.apk): " + hash64.toUpperCase(),
+                "AegisVPN-v1.9.7.apk").equals(hash64),
+                "sha256 labelled for exact apk extracted");
+        check(Logic.extractSha256(hash64 + "  AegisVPN-v1.9.7.apk",
+                "AegisVPN-v1.9.7.apk").equals(hash64),
+                "sha256sum form tied to apk extracted");
+        check(Logic.extractSha256("SHA-256: " + hash64, "AegisVPN-v1.9.7.apk").isEmpty(),
+                "unlabelled-filename sha rejected fail-closed");
+        check(Logic.extractSha256("SHA-256 (other.apk): " + hash64,
+                "AegisVPN-v1.9.7.apk").isEmpty(),
+                "sha for different file rejected");
+        check(Logic.extractSha256(hash64 + " is for AegisVPN-v1.9.7.apk",
+                "AegisVPN-v1.9.7.apk").isEmpty(),
+                "bare hash near filename rejected");
+        check(Logic.extractSha256("no hash here", "AegisVPN-v1.9.7.apk").isEmpty()
+                && Logic.extractSha256(null, "AegisVPN-v1.9.7.apk").isEmpty()
+                && Logic.extractSha256("SHA-256 (x.apk): " + hash64, null).isEmpty(),
+                "no hash empty");
         check(Logic.updateCheckDue(0,now) && !Logic.updateCheckDue(now-3600_000L,now)
                 && Logic.updateCheckDue(now-7*3600_000L,now), "launch check throttle 6h");
         // v1.9.2 central style engine
@@ -568,6 +582,11 @@ public final class TestMain {
         check(!Logic.showWhatsNew("1.9.5","1.9.5",true),"whats new only once");
         check(!Logic.showWhatsNew("","1.9.5",false),"fresh install no whats new");
         check(Logic.showWhatsNew("","1.9.5",true),"pre-feature user gets whats new");
+        // Fresh-install regression: onboarding sets last_seen=VERSION
+        // (finishOnboarding), so the second launch of the SAME version
+        // must not show a spurious What's New.
+        check(!Logic.showWhatsNew("1.9.6", "1.9.6", true),
+                "fresh install second launch no spurious whats new");
         java.util.Map<String,Object> oldPrefs=new java.util.HashMap<>();
         oldPrefs.put("device_id","Aegis-TMQY"); oldPrefs.put("guide_step_3",true);
         oldPrefs.put("usage_sessions","123,456"); oldPrefs.put("killswitch",false);
@@ -614,6 +633,252 @@ public final class TestMain {
             && Logic.PREVIEW_CARDS[2].contains("Kill Switch"),"realistic preview cards");
         for (String pc: Logic.PREVIEW_CARDS)
             check(!pc.contains("Preview card")&&!pc.equals("One")&&!pc.equals("Two"),"no placeholder preview");
+
+        // ---- Backend audit fix round 1 ----
+        // WARNING state has disconnect-restore + reconnect
+        check(Logic.hasDisconnectRestore(Logic.UiState.WARNING),"warning disconnect-restore");
+        check(Logic.actionsFor(Logic.UiState.WARNING).contains(Logic.UiAction.RECONNECT),"warning reconnect");
+        check(Logic.ipStateLabel(Logic.UiState.WARNING,true).contains("NOT blocked"),"warning IP label honest");
+        // userSuppressed truth table
+        check(Logic.userSuppressed(2000,1000,false,false,true),"suppressed timed pause");
+        check(Logic.userSuppressed(0,1000,true,false,true),"suppressed trusted pause");
+        check(Logic.userSuppressed(0,1000,false,true,false),"suppressed explicit off");
+        check(!Logic.userSuppressed(0,1000,false,true,true),"desired overrides suspended flag");
+        check(!Logic.userSuppressed(500,1000,false,false,true),"expired pause not suppressed");
+        // killFailOpen
+        check(Logic.killFailOpen(true,true,false,false,false,false,false),"fail-open warning");
+        check(!Logic.killFailOpen(true,true,false,false,true,false,false),"blocked not warning");
+        check(!Logic.killFailOpen(true,true,false,true,false,false,false),"tunnel up not warning");
+        check(!Logic.killFailOpen(true,false,false,false,false,false,false),"off not warning");
+        check(!Logic.killFailOpen(true,true,false,false,false,true,false),"paused not warning");
+        check(!Logic.killFailOpen(true,true,false,false,false,false,true),"connecting not warning");
+        check(Logic.killFailOpen(true,false,true,false,false,false,false),"revoked warning");
+        // jittered backoff bounds
+        check(Logic.backoffMs(0,0.0)==5000,"backoff jitter min");
+        check(Logic.backoffMs(0,0.999)>=5000&&Logic.backoffMs(0,0.999)<7000,"backoff jitter range");
+        check(Logic.backoffMs(9,5.0)<62000,"backoff jitter clamped");
+        // session day attribution
+        check(Logic.sessionBytesInWindow(1000,0,100,0,100)==1000,"session full window");
+        check(Logic.sessionBytesInWindow(1000,0,100,50,150)==500,"session half window");
+        check(Logic.sessionBytesInWindow(1000,0,100,200,300)==0,"session outside window");
+        // import validation: all peers, keys, CIDR, endpoint, DNS
+        String twoPeerBad = CONF + "\n[Peer]\nPublicKey = not-a-key\n"
+            + "AllowedIPs = 0.0.0.0/0\nEndpoint = example.com:51820\n";
+        check(Logic.configProblem(twoPeerBad)!=null,"second peer bad key rejected");
+        check(Logic.configProblem(CONF.replace("Endpoint = sg-free-01.protonvpn.net:51820",
+            "Endpoint = sg-free-01.protonvpn.net:99999"))!=null,"endpoint port range");
+        check(Logic.configProblem(CONF.replace("Endpoint = sg-free-01.protonvpn.net:51820",
+            "Endpoint = sg-free-01.protonvpn.net"))!=null,"endpoint missing port");
+        check(Logic.configProblem(CONF.replace("Address = 10.2.0.2/32",
+            "Address = 999.2.0.2/32"))!=null,"address octet validated");
+        check(Logic.configProblem(CONF.replace("Address = 10.2.0.2/32",
+            "Address = 10.2.0.2/33"))!=null,"address prefix validated");
+        check(Logic.configProblem(CONF.replace("AllowedIPs = 0.0.0.0/0, ::/0",
+            "AllowedIPs = 0.0.0.0/0, banana"))!=null,"allowedips validated");
+        check(Logic.configProblem(CONF.replace("DNS = 10.2.0.1",
+            "DNS = dns.example"))!=null,"dns hostname rejected in config");
+        check(Logic.configProblem(CONF.replace("DNS = 10.2.0.1",
+            "DNS = 2606:4700:4700::1111"))==null,"ipv6 dns accepted in config");
+        check(!Logic.validWireGuardKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),"43-char key rejected");
+        check(Logic.validWireGuardKey("YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="),"32-byte key accepted");
+        check(Logic.endpointPort("[2001:db8::1]:51820")==51820,"ipv6 endpoint port");
+        check(Logic.endpointPort("host.example:0")==-1,"port zero rejected");
+        // duplicate identity: trailing dot, private key, address
+        check(Logic.isDuplicate(CONF, CONF.replace(
+            "sg-free-01.protonvpn.net:51820","SG-FREE-01.protonvpn.net.:51820")),
+            "duplicate trailing dot/case normalised");
+        check(!Logic.isDuplicate(CONF, CONF.replace(
+            "PrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=",
+            "PrivateKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=")),
+            "different private key not duplicate");
+        check(!Logic.isDuplicate(CONF, CONF.replace("10.2.0.2/32","10.2.0.3/32")),
+            "different address not duplicate");
+        check(!Logic.duplicateKey(CONF).contains("YAnz5TF"),"duplicate key hides private key");
+        // DNS: IPv6 list + private ranges proper
+        check(Logic.validDnsList("2606:4700:4700::1111, 1.1.1.1"),"ipv6 dns list valid");
+        check(!Logic.validDnsList("2606:4700:4700:::1111"),"bad ipv6 dns rejected");
+        check(Logic.isPrivateDnsAddress("172.16.0.1")&&Logic.isPrivateDnsAddress("172.31.255.1"),"172.16/12 private");
+        check(!Logic.isPrivateDnsAddress("172.32.0.1"),"172.32 public not private");
+        check(Logic.isPrivateDnsAddress("100.64.0.1")&&!Logic.isPrivateDnsAddress("100.128.0.1"),"CGNAT range exact");
+        check(Logic.isPrivateDnsAddress("fd00::1")&&Logic.isPrivateDnsAddress("fe80::1")
+            &&Logic.isPrivateDnsAddress("::1"),"ipv6 private dns");
+        check(!Logic.isPrivateDnsAddress("2606:4700:4700::1111"),"public ipv6 dns");
+        check(Logic.dnsListHasPrivate("1.1.1.1, 192.168.1.1"),"dns list private detected");
+        // LAN bypass keeps IPv6 tunnelled even with blockIpv6 off
+        String lanNoBlock = Logic.applySettings(CONF,"",0,0,true,false);
+        check(Logic.configValue(lanNoBlock,"AllowedIPs").contains("::/0"),
+            "lan bypass ipv6 tunnelled when block off");
+        // appendIpv6 comment-safe
+        String commented = Logic.applySettings(
+            CONF.replace("AllowedIPs = 0.0.0.0/0, ::/0","AllowedIPs = 0.0.0.0/0 # ::/0 later"),
+            "",0,0,false,true);
+        check(commented.contains("0.0.0.0/0, ::/0 #"),"ipv6 appended before comment");
+        // keepalive profile respect helper
+        check(Logic.allPeersHave(CONF,"PersistentKeepalive"),"all peers have keepalive");
+        check(!Logic.allPeersHave(CONF.replace("PersistentKeepalive = 25\n",""),
+            "PersistentKeepalive"),"missing keepalive detected");
+        // backup v2 format + params validation + v1 compat shape
+        String enc2 = Logic.encryptBackup("{\"app\":\"AegisVPN\"}","secret123");
+        check(enc2.startsWith("AEGIS-ENC-2\n600000\n"),"backup v2 600k params in format");
+        check(Logic.decryptBackup(enc2,"secret123").contains("AegisVPN"),"backup v2 roundtrip");
+        boolean badParams=false;
+        try { Logic.decryptBackup(enc2.replace("600000","1000"),"secret123"); }
+        catch (Exception ex1) { badParams=true; }
+        check(badParams,"backup weakened iterations rejected");
+        boolean badSalt=false;
+        String[] encParts = enc2.split("\n");
+        encParts[2] = java.util.Base64.getEncoder().encodeToString(new byte[4]);
+        try { Logic.decryptBackup(String.join("\n",encParts),"secret123"); }
+        catch (Exception ex2) { badSalt=true; }
+        check(badSalt,"backup short salt rejected");
+        // jsonField escapes + numeric
+        check("A \"quoted\" org".equals(Logic.jsonField(
+            "{\"org\":\"A \\\"quoted\\\" org\"}","org")),"json escaped quote");
+        check("line\nbreak".equals(Logic.jsonField(
+            "{\"org\":\"line\\nbreak\"}","org")),"json escaped newline");
+        check("A".equals(Logic.jsonField("{\"org\":\"\\u0041\"}","org")),"json unicode escape");
+        check("42".equals(Logic.jsonField("{\"n\":42}","n")),"json numeric field");
+        check(Logic.parseIpInfo("ipify","{\"ip\":\"banana\"}")[0].isEmpty(),
+            "parseIpInfo rejects garbage IP");
+        check("203.0.113.9".equals(Logic.parseIpInfo("ipify",
+            "{\"ip\":\"203.0.113.9\"}")[0]),"parseIpInfo valid IP");
+        // redact IPv6 + hostnames, keep times/versions
+        check(!Logic.redactLog("endpoint 2001:db8::1 down").contains("2001"),"log redacts ipv6 compressed");
+        check(!Logic.redactLog("host sg-free-01.protonvpn.net down").contains("protonvpn"),"log redacts hostname");
+        check(Logic.redactLog("at 12:34:56 v1.9.6 ok").contains("12:34:56"),"log keeps time");
+        check(Logic.redactLog("at 12:34:56 v1.9.6 ok").contains("1.9.6"),"log keeps version");
+        // SSID exact case (documented)
+        check(!Logic.isTrustedSsid("homewifi",Arrays.asList("HomeWifi")),"ssid case exact");
+        // ---- Update/misc audit fix round 3 ----
+        // Alarm due preserved across re-scheduling, missed fires soon
+        check(Logic.nextUpdateAlarmDueMs(now + 3600_000L, now) == now + 3600_000L,
+                "alarm due preserved on reschedule");
+        check(Logic.nextUpdateAlarmDueMs(now - 3600_000L, now) == now + 60_000L,
+                "missed alarm fires soon not tomorrow");
+        check(Logic.nextUpdateAlarmDueMs(0, now) == now + 15 * 60_000L,
+                "first alarm in 15 min");
+        check(Logic.nextUpdateAlarmDueMs(now + 3 * 24 * 3600_000L, now)
+                == now + 15 * 60_000L, "clock-skew alarm reset");
+        // Launch throttle by box-shown + cached release evaluation
+        check(Logic.launchUpdateAction("1.9.6", "v1.9.7", "", "", 0,
+                now - 60_000L, now, false) == Logic.LAUNCH_UPDATE_SHOW_CACHE,
+                "cached update shown on launch despite recent fetch");
+        check(Logic.launchUpdateAction("1.9.6", "v1.9.7", "", "v1.9.7",
+                now - 3600_000L, now - 60_000L, now, false)
+                == Logic.LAUNCH_UPDATE_NONE,
+                "box shown within 6h throttles launch");
+        check(Logic.launchUpdateAction("1.9.6", "v1.9.7", "", "v1.9.7",
+                now - 7 * 3600_000L, now - 60_000L, now, false)
+                == Logic.LAUNCH_UPDATE_SHOW_CACHE,
+                "box throttle expires after 6h");
+        check(Logic.launchUpdateAction("1.9.6", "v1.9.7", "v1.9.7", "", 0,
+                now - 7 * 3600_000L, now, false) == Logic.LAUNCH_UPDATE_FETCH,
+                "skipped cache does not show, check due fetches");
+        check(Logic.launchUpdateAction("1.9.6", "", "", "", 0,
+                now - 60_000L, now, false) == Logic.LAUNCH_UPDATE_NONE,
+                "no cache + recent check = no launch fetch");
+        check(Logic.launchUpdateAction("1.9.6", "v1.9.7", "", "v1.9.7",
+                now - 60_000L, now - 60_000L, now, true)
+                == Logic.LAUNCH_UPDATE_FETCH,
+                "notification tap always fetches");
+        check(Logic.boxRecentlyShown("v1.9.7", "v1.9.7", now - 1000, now)
+                && !Logic.boxRecentlyShown("v1.9.8", "v1.9.7", now - 1000, now),
+                "box-shown throttle is per version");
+        // .part identity / complete part / Content-Range
+        check(Logic.partAction(500, 1000, true) == Logic.PART_RESUME,
+                "matching part resumes");
+        check(Logic.partAction(1000, 1000, true) == Logic.PART_VERIFY_COMPLETE,
+                "complete part verified not discarded");
+        check(Logic.partAction(500, 1000, false) == Logic.PART_FRESH,
+                "identity mismatch part discarded");
+        check(Logic.partAction(1500, 1000, true) == Logic.PART_FRESH,
+                "oversize part discarded");
+        check(Logic.partIdentityMatches("v1.9.7", "https://x/a.apk", "\"e1\"",
+                1000, "v1.9.7", "https://x/a.apk", "", 1000),
+                "part identity tag/url/size match");
+        check(!Logic.partIdentityMatches("v1.9.7", "https://x/a.apk", "\"e1\"",
+                1000, "v1.9.7", "https://x/b.apk", "", 1000),
+                "part identity url mismatch");
+        check(!Logic.partIdentityMatches("v1.9.7", "https://x/a.apk", "\"e1\"",
+                1000, "v1.9.7", "https://x/a.apk", "\"e2\"", 1000),
+                "part identity etag mismatch");
+        check(!Logic.partIdentityMatches(null, null, "", -1,
+                "v1.9.7", "https://x/a.apk", "", 1000),
+                "legacy part without identity discarded");
+        check(Logic.contentRangeOk("bytes 500-999/1000", 500, 1000),
+                "content-range exact resume ok");
+        check(!Logic.contentRangeOk("bytes 0-999/1000", 500, 1000),
+                "content-range wrong start rejected");
+        check(!Logic.contentRangeOk("bytes 500-999/2000", 500, 1000),
+                "content-range wrong total rejected");
+        check(!Logic.contentRangeOk(null, 500, 1000)
+                && !Logic.contentRangeOk("garbage", 500, 1000),
+                "content-range missing/garbage rejected");
+        check(Logic.contentRangeOk("bytes 500-999/*", 500, 0),
+                "content-range unknown total ok");
+        // Pending restore_tab only when version actually changed
+        check(Logic.shouldRestoreTab("1.9.6", "1.9.7", "1.9.7", now - 1000, now),
+                "restore tab after real update");
+        check(!Logic.shouldRestoreTab("1.9.6", "1.9.7", "1.9.6", now - 1000, now),
+                "cancelled install no restore tab");
+        check(!Logic.shouldRestoreTab("1.9.7", "1.9.7", "1.9.7", now - 1000, now),
+                "same-version reinstall no restore tab");
+        check(!Logic.shouldRestoreTab("1.9.6", "1.9.7", "1.9.7",
+                now - 8 * 24 * 3600_000L, now),
+                "stale pending no restore tab");
+        check(!Logic.shouldRestoreTab("", "", "1.9.7", 0, now),
+                "no pending no restore tab");
+        // Exported-activity token + shortcut extra shapes
+        check(Logic.tokenMatches("abc123token", "abc123token")
+                && !Logic.tokenMatches("abc123token", "abc123tokeX")
+                && !Logic.tokenMatches("", "")
+                && !Logic.tokenMatches("abc", null),
+                "intent token match strict");
+        check(Logic.intentExtraTrue(Boolean.TRUE)
+                && Logic.intentExtraTrue("true")
+                && !Logic.intentExtraTrue("false")
+                && !Logic.intentExtraTrue(null),
+                "shortcut string/boolean extras both read");
+        // Notification blocked truth table
+        check(Logic.notificationsBlocked(33, false, true),
+                "api33 permission denied blocked");
+        check(Logic.notificationsBlocked(34, true, false),
+                "notifications off in settings blocked");
+        check(!Logic.notificationsBlocked(34, true, true),
+                "notifications allowed not blocked");
+        check(!Logic.notificationsBlocked(26, false, true),
+                "pre-33 no runtime permission needed");
+        // Round2 strict SHA / bounded update helpers
+        String h64 = "a".repeat(64);
+        check(Logic.isSha256Hex(h64) && !Logic.isSha256Hex(h64+"a")
+                && !Logic.isSha256Hex(" "+h64), "strict sha hex");
+        check(Logic.sha256Matches(h64, h64.toUpperCase())
+                && !Logic.sha256Matches(h64, "b".repeat(64)), "sha matches strict");
+        check(Logic.isApkFileName("AegisVPN-v1.9.7.APK")
+                && !Logic.isApkFileName(".apk")
+                && !Logic.isApkFileName("a/b.apk"), "apk filename case");
+        check(Logic.updateApkSizeOk(17L*1024*1024)
+                && !Logic.updateApkSizeOk(0)
+                && !Logic.updateApkSizeOk(129L*1024*1024), "update size cap");
+        check(Logic.isAllowedUpdateUrl("https://github.com/hasan092-sudo/AegisVPN/releases")
+                && !Logic.isAllowedUpdateUrl("http://github.com/x")
+                && !Logic.isAllowedUpdateUrl("https://evil.example/x.apk"),
+                "update url allowlist");
+        check(Logic.extractSha256("SHA-256 (AegisVPN-v1.9.7.apk): "+h64,
+                "AegisVPN-v1.9.7.apk").equals(h64), "extract labelled sha");
+        check(Logic.extractSha256("SHA-256 (XAegisVPN-v1.9.7.apk): "+h64,
+                "AegisVPN-v1.9.7.apk").isEmpty(), "extract sha no substring filename");
+        try {
+            String bounded = Logic.readBoundedUtf8(
+                new java.io.ByteArrayInputStream("hello".getBytes("UTF-8")), 10);
+            check("hello".equals(bounded), "bounded read ok");
+            boolean threw=false;
+            try { Logic.readBoundedUtf8(new java.io.ByteArrayInputStream(
+                "hello world".getBytes("UTF-8")), 5); }
+            catch (java.io.IOException e2) { threw=true; }
+            check(threw, "bounded read overflow throws");
+        } catch (Exception e3) { check(false, "bounded read exception "+e3); }
+        check(Logic.CHANGELOG.startsWith("v1.9.7"), "changelog top v1.9.7");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }
