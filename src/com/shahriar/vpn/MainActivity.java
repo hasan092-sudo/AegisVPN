@@ -73,7 +73,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.2";
+    public static final String VERSION = "1.9.3";
     private static final String[] TAB_NAMES = {"Home", "Servers", "Tools", "Settings"};
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
@@ -123,6 +123,11 @@ public final class MainActivity extends Activity {
     private long lastUnlockMs = 0;
     private String profileListSig = "";
     private long lastUsageRefreshMs = 0;
+    /** One shared background pool: no per-task executor/thread leak. */
+    private static final java.util.concurrent.ExecutorService BG =
+            Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "aegis-bg"); t.setDaemon(true); return t;
+            });
     private static final java.util.concurrent.ExecutorService POLL_EXEC =
             Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "vpn-stats"); t.setDaemon(true); return t;
@@ -140,7 +145,7 @@ public final class MainActivity extends Activity {
         prefs = getSharedPreferences("shahriar_vpn", MODE_PRIVATE);
         // Auto-label older profiles (detected, not guessed) off main thread
         // so cold launch stays instant.
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             boolean changed = false;
             for (ProfileStore.Profile prof : store.list()) {
                 if (prof.country.isEmpty()) {
@@ -377,17 +382,17 @@ public final class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(Ui.glassCard(this));
-        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        c.setPadding(dp(19), dp(17), dp(19), dp(17));
         c.setElevation(dp(3));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(0, dp(7), 0, dp(7));
+        lp.setMargins(0, dp(6), 0, dp(6));
         parent.addView(c, lp);
         return c;
     }
 
     private TextView sectionTitle(LinearLayout parent, String s) {
-        TextView t = tv(s, 12, Ui.FAINT, true);
-        t.setLetterSpacing(0.09f);
+        TextView t = tv(s, 11.5f, Ui.FAINT, true);
+        t.setLetterSpacing(0.14f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(dp(4), dp(18), 0, dp(4));
         parent.addView(t, lp);
@@ -400,12 +405,12 @@ public final class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(14), dp(14), dp(14), dp(14));
         b.setBackground(primary
-                ? Ui.rounded(this, Ui.ACCENT, 14)
-                : Ui.outlined(this, Ui.CARD, 14));
+                ? Ui.gradientPill(this, Ui.ACCENT2, Ui.ACCENT, 16)
+                : Ui.outlined(this, Ui.CARD, 16));
         b.setClickable(true);
         b.setContentDescription(s);
         b.setMinimumHeight(dp(52));
-        Ui.addRipple(b, 14);
+        Ui.addRipple(b, 16);
         b.setOnClickListener(v -> {
             haptic(v);
             Ui.pressFeedback(v);
@@ -621,10 +626,6 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
         alp.setMargins(0, dp(12), 0, 0);
         killCard.addView(alwaysOnText, alp);
-        pillButton(killCard, "Android VPN settings — Always-on + Block", false, v -> {
-            try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
-            catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
-        });
         pillButton(root, "Prove it — Kill Switch Test", true, v -> selectTab(2));
         TextView foot = tv("No ads. No tracking. Profiles stay only on this phone.",
                 12.5f, Ui.FAINT, false);
@@ -829,8 +830,8 @@ public final class MainActivity extends Activity {
         pillButton(importCard, "Scan QR with camera", false, v -> scanQrCamera());
         pillButton(importCard, "Import ZIP of .conf files", false,
                 v -> pickFile("application/zip", REQ_ZIP));
-        pillButton(importCard, "How to get a Proton free .conf?", false,
-                v -> protonGuide());
+        importCard.addView(tv("No config yet? Settings → Guide & Help has the "
+                + "video + 13 steps.", 12.5f, Ui.FAINT, false));
         return scroll;
     }
 
@@ -841,17 +842,6 @@ public final class MainActivity extends Activity {
         LinearLayout root = holder[0];
         root.addView(tv("Tools & Tests", 26, Ui.TEXT, true));
         root.addView(tv("Prove protection with your own eyes.", 14, Ui.MUTED, false));
-        sectionTitle(root, "GUIDE & VIDEOS");
-        LinearLayout guideCard = card(root);
-        guideCard.addView(tv("Config Guide", 17, Ui.TEXT, true));
-        guideCard.addView(tv("Watch the videos inside the app (offline) and "
-                + "follow the 13 steps with working buttons.", 13.5f, Ui.MUTED, false));
-        pillButton(guideCard, "▶  Watch config video (1:29)", true,
-                v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
-        pillButton(guideCard, "▶  Watch app tour A–Z (1:59)", false,
-                v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
-        pillButton(guideCard, "Open step-by-step checklist", false, v -> showGuide());
-
         sectionTitle(root, "KILL SWITCH PROOF");
         LinearLayout ks = card(root);
         LinearLayout kh = rowOf(ks);
@@ -938,17 +928,20 @@ public final class MainActivity extends Activity {
     }
 
     // ---------------- SETTINGS ----------------
+    // Diagram-first serial order (app-diagram.md): every setting lives in
+    // exactly one of Logic.SETTINGS_GROUPS, in that order. No duplicates.
     private View buildSettings() {
         LinearLayout[] holder = new LinearLayout[1];
         ScrollView scroll = pageScroll(holder);
         LinearLayout root = holder[0];
         root.addView(tv("Settings", 29, Ui.TEXT, true));
-        root.addView(tv("Applied when you connect, unless noted.", 14, Ui.MUTED, false));
+        root.addView(tv("Everything in one serial order. Applied when you connect, unless noted.",
+                14, Ui.MUTED, false));
 
-        sectionTitle(root, "CONNECTION");
+        // 4.1 CONNECTION
+        sectionTitle(root, Logic.SETTINGS_GROUPS[0]);
         LinearLayout set = card(root);
-        TextView dnsBtn = pillButton(set,
-                "DNS: " + AppSettings.DNS_NAMES[settings.dnsIndex()], false, v ->
+        pillButton(set, "DNS: " + AppSettings.DNS_NAMES[settings.dnsIndex()], false, v ->
                 dialog().setTitle("Choose DNS")
                         .setSingleChoiceItems(AppSettings.DNS_NAMES, settings.dnsIndex(),
                                 (d, which) -> {
@@ -960,22 +953,15 @@ public final class MainActivity extends Activity {
                                     d.dismiss();
                                     toast("DNS saved — applies on next connect");
                                 }).show());
-        TextView mtuBtn = pillButton(set,
-                "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "auto 1420"),
+        pillButton(set, "Custom DNS: " + (settings.customDns().isEmpty()
+                ? "off" : settings.customDns()), false,
+                v -> customDnsDialog((TextView) v));
+        pillButton(set, "MTU: " + (settings.mtu() > 0 ? settings.mtu() : "auto 1420"),
                 false, v -> numberDialog("MTU (0 = auto 1420; use 1280 only if pages stall)",
                         settings.mtu(), val -> {
                             settings.setMtu(val);
                             ((TextView) v).setText("MTU: "
                                     + (val > 0 ? val : "auto 1420"));
-                        }));
-        TextView kaBtn = pillButton(set, "Persistent keepalive: "
-                + (settings.keepalive() > 0 ? settings.keepalive() + "s" : "auto 25s"),
-                false, v -> numberDialog(
-                        "Persistent keepalive seconds (0 = profile default, typical 25)",
-                        settings.keepalive(), val -> {
-                            settings.setKeepalive(val);
-                            ((TextView) v).setText("Persistent keepalive: "
-                                    + (val > 0 ? val + "s" : "auto 25s"));
                         }));
         switchRow(set, Ui.IconView.GAUGE, "Auto MTU (1420 — faster)",
                 "Avoids fragmentation blackholes on mobile/PPPoE paths",
@@ -984,6 +970,15 @@ public final class MainActivity extends Activity {
                     toast("Auto MTU " + (on ? "ON" : "OFF") + " — next connect");
                 });
         divider(set);
+        pillButton(set, "Persistent keepalive: "
+                + (settings.keepalive() > 0 ? settings.keepalive() + "s" : "auto 25s"),
+                false, v -> numberDialog(
+                        "Persistent keepalive seconds (0 = profile default, typical 25)",
+                        settings.keepalive(), val -> {
+                            settings.setKeepalive(val);
+                            ((TextView) v).setText("Persistent keepalive: "
+                                    + (val > 0 ? val + "s" : "auto 25s"));
+                        }));
         switchRow(set, Ui.IconView.BOLT, "Automatic failover",
                 "If a server dies, switch to the next fastest saved server. "
                         + "Kill Switch blocks traffic during the switch.",
@@ -1006,9 +1001,50 @@ public final class MainActivity extends Activity {
                     toast("IPv6 block " + (on ? "ON" : "OFF") + " — next connect");
                 });
 
-        sectionTitle(root, "AUTO-PROTECTION");
-        LinearLayout wifi = card(root);
-        switchRow(wifi, Ui.IconView.WIFI, "Auto-connect on untrusted Wi-Fi",
+        // 4.2 PROTECTION
+        sectionTitle(root, Logic.SETTINGS_GROUPS[1]);
+        LinearLayout prot = card(root);
+        prot.addView(tv("Kill Switch itself lives on Home — one tap, always visible. "
+                + "These are the extra locks around it.", 13.5f, Ui.MUTED, false));
+        pillButton(prot, "Android VPN settings — Always-on + Block", true, v -> {
+            try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
+            catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
+        });
+        switchRow(prot, Ui.IconView.LOCK, "App lock",
+                "Require fingerprint / PIN / pattern (device credential) to open",
+                prefs.getBoolean("app_lock", false), on -> {
+                    KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                    if (on && (km == null || !km.isDeviceSecure())) {
+                        toast("Set a phone PIN/pattern/fingerprint first, then enable");
+                        selectTab(3);
+                        return;
+                    }
+                    prefs.edit().putBoolean("app_lock", on).apply();
+                    toast("App lock " + (on ? "ON" : "OFF"));
+                });
+        divider(prot);
+        pillButton(prot, "App lock timeout: " + lockTimeoutLabel(), false,
+                v -> lockTimeoutDialog((TextView) v));
+        switchRow(prot, Ui.IconView.LOCK, "Screenshot protection",
+                "Block screenshots/recording of this app (applies on restart)",
+                settings.screenshotProtect(), on -> { settings.setScreenshotProtect(on);
+                    toast("Screenshot protection " + (on ? "ON" : "OFF") + " — restart app to apply"); });
+
+        // 4.3 AUTOMATION
+        sectionTitle(root, Logic.SETTINGS_GROUPS[2]);
+        LinearLayout auto = card(root);
+        switchRow(auto, Ui.IconView.BOLT, "All-day mode",
+                "Stay connected all day: auto-reconnect + automatic failover "
+                        + "+ start on boot + status notification, together. "
+                        + "Battery exemption is asked next (Android needs your tap).",
+                settings.allDayMode(), on -> {
+                    settings.setAllDayMode(on);
+                    toast(on ? "All-day mode ON" : "All-day mode OFF (individual settings kept)");
+                    if (on && !isBatteryExempt()) requestBatteryExempt();
+                    refresh();
+                });
+        divider(auto);
+        switchRow(auto, Ui.IconView.WIFI, "Auto-connect on untrusted Wi-Fi",
                 "Pauses on trusted networks. Location permission reads the Wi-Fi "
                         + "name; without it every Wi-Fi is untrusted (safer).",
                 settings.autoWifi(), on -> {
@@ -1023,7 +1059,7 @@ public final class MainActivity extends Activity {
                     toast("Auto Wi-Fi protection " + (on ? "ON" : "OFF"));
                     refreshWifiStatus();
                 });
-        pillButton(wifi, "Trust current Wi-Fi", false, v -> {
+        pillButton(auto, "Trust current Wi-Fi", false, v -> {
             String ssid = WifiMonitorService.currentSsid(this);
             if (ssid == null) {
                 toast("Wi-Fi name not visible — connect to Wi-Fi and allow location");
@@ -1036,8 +1072,7 @@ public final class MainActivity extends Activity {
             toast("Trusted: " + ssid);
             refreshWifiStatus();
         });
-        pillButton(wifi, "Manage trusted networks", false, v -> manageTrusted());
-        pillButton(wifi, "Always protect current Wi-Fi", false, v -> {
+        pillButton(auto, "Always protect current Wi-Fi", false, v -> {
             String ssid = WifiMonitorService.currentSsid(this);
             if (ssid == null) {
                 toast("Wi-Fi name not visible — connect to Wi-Fi and allow location");
@@ -1052,12 +1087,13 @@ public final class MainActivity extends Activity {
             WifiMonitorService.sync(this);
             toast("Always protect: " + ssid + " — VPN auto-connects here");
         });
-        pillButton(wifi, "Clear always-protect list ("
+        pillButton(auto, "Manage trusted networks", false, v -> manageTrusted());
+        pillButton(auto, "Clear always-protect list ("
                 + settings.alwaysSsids().size() + ")", false, v -> {
             settings.setAlwaysSsids(new HashSet<>());
             toast("Always-protect list cleared");
         });
-        pillButton(wifi, "Clear trusted Wi-Fi list", false, v -> {
+        pillButton(auto, "Clear trusted Wi-Fi list", false, v -> {
             settings.setTrustedSsids(new HashSet<>());
             toast("Trusted list cleared");
             refreshWifiStatus();
@@ -1065,31 +1101,30 @@ public final class MainActivity extends Activity {
         wifiStatus = tv("", 13.5f, Ui.MUTED, false);
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
         wlp.setMargins(0, dp(12), 0, 0);
-        wifi.addView(wifiStatus, wlp);
+        auto.addView(wifiStatus, wlp);
         refreshWifiStatus();
-
-        sectionTitle(root, "BACKGROUND RELIABILITY");
-        LinearLayout bg = card(root);
-        switchRow(bg, Ui.IconView.BOLT, "All-day mode",
-                "Stay connected all day: auto-reconnect + automatic failover "
-                        + "+ start on boot + status notification, together. "
-                        + "Battery exemption is asked next (Android needs your tap).",
-                settings.allDayMode(), on -> {
-                    settings.setAllDayMode(on);
-                    toast(on ? "All-day mode ON" : "All-day mode OFF (individual settings kept)");
-                    if (on && !isBatteryExempt()) requestBatteryExempt();
-                    refresh();
+        divider(auto);
+        switchRow(auto, Ui.IconView.WIFI, "Auto-connect on mobile data",
+                "Connect automatically when mobile data becomes active",
+                settings.autoMobile(), on -> { settings.setAutoMobile(on);
+                    toast("Mobile auto-connect " + (on ? "ON" : "OFF")); });
+        divider(auto);
+        switchRow(auto, Ui.IconView.CLOCK, "Start on boot",
+                "Reconnect last server after restart, Kill Switch first",
+                settings.startOnBoot(), on -> {
+                    settings.setStartOnBoot(on);
+                    toast("Start on boot " + (on ? "ON" : "OFF"));
                 });
-        divider(bg);
+        divider(auto);
         boolean exempt = isBatteryExempt();
-        bg.addView(tv(exempt
+        auto.addView(tv(exempt
                 ? "Battery optimization: exempt — Android will not kill the VPN in background."
                 : "Battery optimization: NOT exempt. iQOO/vivo may kill the VPN "
                         + "in background and break net in other apps.",
                 14, exempt ? Ui.ACCENT2 : Ui.AMBER, true));
-        if (!exempt) pillButton(bg, "Allow unrestricted battery (recommended)", true,
+        if (!exempt) pillButton(auto, "Allow unrestricted battery (recommended)", true,
                 v -> requestBatteryExempt());
-        pillButton(bg, "Autostart guide (iQOO / vivo)", false, v -> dialog()
+        pillButton(auto, "Autostart guide (iQOO / vivo)", false, v -> dialog()
                 .setTitle("Keep Aegis VPN alive")
                 .setMessage("1. Settings → Battery → Background power consumption "
                         + "management → Aegis VPN → Allow background high power use.\n\n"
@@ -1099,69 +1134,55 @@ public final class MainActivity extends Activity {
                         + "Menu names vary by OriginOS version; search Settings for "
                         + "\"autostart\" and \"background\".")
                 .setPositiveButton("Got it", null).show());
-        switchRow(bg, Ui.IconView.CLOCK, "Start on boot",
-                "Reconnect last server after restart, Kill Switch first",
-                settings.startOnBoot(), on -> {
-                    settings.setStartOnBoot(on);
-                    toast("Start on boot " + (on ? "ON" : "OFF"));
-                });
-
-        sectionTitle(root, "MORE PROTECTION");
-        LinearLayout more = card(root);
-        switchRow(more, Ui.IconView.WIFI, "Auto-connect on mobile data",
-                "Connect automatically when mobile data becomes active",
-                settings.autoMobile(), on -> { settings.setAutoMobile(on);
-                    toast("Mobile auto-connect " + (on ? "ON" : "OFF")); });
-        divider(more);
-        pillButton(more, "Custom DNS: " + (settings.customDns().isEmpty() ? "off" : settings.customDns()), false, v -> customDnsDialog((TextView) v));
-        pillButton(more, "Data-usage alert: " + (settings.dataAlertMb() > 0 ? settings.dataAlertMb() + " MB" : "off"), false, v ->
+        divider(auto);
+        pillButton(auto, "Pause VPN (5 / 15 / 30 / 60 / custom)", false, v -> pauseDialog());
+        pillButton(auto, "Data-usage alert: " + (settings.dataAlertMb() > 0
+                ? settings.dataAlertMb() + " MB" : "off"), false, v ->
                 numberDialog("Alert after VPN data today (MB, 0 = off)", settings.dataAlertMb(), val -> {
                     settings.setDataAlertMb(val);
                     ((TextView) v).setText("Data-usage alert: " + (val > 0 ? val + " MB" : "off"));
                 }));
-        pillButton(more, "Pause VPN (5 / 15 / 30 / 60 / custom)", false, v -> pauseDialog());
-        divider(more);
-        switchRow(more, Ui.IconView.GAUGE, "Auto-pause at data limit",
+        switchRow(auto, Ui.IconView.GAUGE, "Auto-pause at data limit",
                 "When today's data passes the alert limit, pause 60 min",
                 settings.dataLimitPause(), on -> settings.setDataLimitPause(on));
-        divider(more);
-        switchRow(more, Ui.IconView.BOLT, "Battery saver mode",
+        divider(auto);
+        switchRow(auto, Ui.IconView.BOLT, "Battery saver mode",
                 "Stops background drift, slower refresh — VPN stays protected",
                 settings.batterySaver(), on -> {
                     settings.setBatterySaver(on); Ui.reloadMotion(this);
                     toast("Battery saver " + (on ? "ON" : "OFF"));
                     recreateKeepingTab();
                 });
-        pillButton(more, "Protocol & security — how Aegis protects you", false,
-                v -> protocolInfo());
+        divider(auto);
+        switchRow(auto, Ui.IconView.BOLT, "Status notification",
+                "Live status with Connect / Disconnect action",
+                prefs.getBoolean("status_notification", true), on -> {
+                    prefs.edit().putBoolean("status_notification", on).apply();
+                    if (on && Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{
+                                Manifest.permission.POST_NOTIFICATIONS}, 6);
+                    }
+                    if (!on) Notify.cancel(this);
+                    else refresh();
+                    toast("Status notification " + (on ? "ON" : "OFF"));
+                });
 
-        sectionTitle(root, "ACCOUNT & DEVICE");
-        LinearLayout acct = card(root);
-        acct.addView(tv("This phone", 17, Ui.TEXT, true));
-        acct.addView(tv("Device ID: " + deviceId() + "\nServers saved: "
-                + store.list().size() + "\nNo account, no ads, no tracking — "
-                + "profiles and keys stay only on this phone.",
-                13.5f, Ui.MUTED, false));
-        pillButton(acct, "Copy profile name: " + deviceId(), true, v -> copyDeviceId());
-        pillButton(acct, "What's new — changelog", false, v -> showChangelog());
-        pillButton(acct, "Diagnostics report — view + share", false, v -> diagnostics());
-
-        sectionTitle(root, "GUIDE & VIDEOS");
-        LinearLayout guideSet = card(root);
-        guideSet.addView(tv("Config Guide", 17, Ui.TEXT, true));
-        guideSet.addView(tv("Videos play inside the app, no internet needed. "
-                + "Every phone needs its own free config — never share a .conf.",
-                13.5f, Ui.MUTED, false));
-        pillButton(guideSet, "▶  Watch config video (1:29)", true,
-                v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
-        pillButton(guideSet, "▶  Watch app tour A–Z (1:59)", false,
-                v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
-        pillButton(guideSet, "Open step-by-step checklist", false, v -> showGuide());
-
-        sectionTitle(root, "APPEARANCE & MOTION");
+        // 4.4 APPEARANCE & MOTION
+        sectionTitle(root, Logic.SETTINGS_GROUPS[3]);
         LinearLayout look = card(root);
+        String[] themes = {"System (premium dark default)", "Dark", "Light"};
+        int themeIdx = Math.max(0, Math.min(2, prefs.getInt("theme", 0)));
+        pillButton(look, "Theme: " + themes[themeIdx], true, v ->
+                dialog().setTitle("Theme")
+                        .setSingleChoiceItems(themes, prefs.getInt("theme", 0), (d, which) -> {
+                            prefs.edit().putInt("theme", which).apply();
+                            d.dismiss();
+                            recreateKeepingTab();
+                        }).show());
         pillButton(look, "UI design style: " + Logic.UI_NAMES[settings.uiStyle()],
-                true, v -> showUiStyles());
+                false, v -> showUiStyles());
         pillButton(look, "Accent colour: " + accentLabel(), false,
                 v -> showAccentPicker());
         pillButton(look, "Corner radius: "
@@ -1216,7 +1237,6 @@ public final class MainActivity extends Activity {
                         new String[]{"Light", "Normal", "Strong"},
                         settings.hapticStrength(),
                         which -> { settings.setHapticStrength(which); haptic(v); selectTab(3); }));
-
         divider(look);
         pillButton(look, "Reset appearance — Smooth + Aegis default", false, v -> {
             settings.setAnimStyle(Logic.DEFAULT_ANIM_STYLE);
@@ -1234,63 +1254,44 @@ public final class MainActivity extends Activity {
             recreateKeepingTab();
         });
 
-        sectionTitle(root, "APP");
-        LinearLayout app = card(root);
-        switchRow(app, Ui.IconView.LOCK, "App lock",
-                "Require fingerprint / PIN / pattern (device credential) to open",
-                prefs.getBoolean("app_lock", false), on -> {
-                    KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-                    if (on && (km == null || !km.isDeviceSecure())) {
-                        toast("Set a phone PIN/pattern/fingerprint first, then enable");
-                        selectTab(3);
-                        return;
-                    }
-                    prefs.edit().putBoolean("app_lock", on).apply();
-                    toast("App lock " + (on ? "ON" : "OFF"));
-                });
-        divider(app);
-        switchRow(app, Ui.IconView.BOLT, "Status notification",
-                "Live status with Connect / Disconnect action",
-                prefs.getBoolean("status_notification", true), on -> {
-                    prefs.edit().putBoolean("status_notification", on).apply();
-                    if (on && Build.VERSION.SDK_INT >= 33
-                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(new String[]{
-                                Manifest.permission.POST_NOTIFICATIONS}, 6);
-                    }
-                    if (!on) Notify.cancel(this);
-                    else refresh();
-                    toast("Status notification " + (on ? "ON" : "OFF"));
-                });
-        divider(app);
-        String[] themes = {"System (premium dark default)", "Dark", "Light"};
-        int themeIdx = Math.max(0, Math.min(2, prefs.getInt("theme", 0)));
-        pillButton(app, "Theme: " + themes[themeIdx], false, v ->
-                dialog().setTitle("Theme")
-                        .setSingleChoiceItems(themes, prefs.getInt("theme", 0), (d, which) -> {
-                            prefs.edit().putInt("theme", which).apply();
-                            d.dismiss();
-                            recreateKeepingTab();
-                        }).show());
-        pillButton(app, "Android VPN settings — Always-on + Block", false, v -> {
-            try { startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)); }
-            catch (Exception e) { toast("Could not open settings: " + e.getMessage()); }
-        });
-        divider(app);
-        divider(app);
-        switchRow(app, Ui.IconView.LOCK, "Screenshot protection",
-                "Block screenshots/recording of this app (applies on restart)",
-                settings.screenshotProtect(), on -> { settings.setScreenshotProtect(on);
-                    toast("Screenshot protection " + (on ? "ON" : "OFF") + " — restart app to apply"); });
-        divider(app);
-        pillButton(app, "App lock timeout: " + lockTimeoutLabel(), false, v -> lockTimeoutDialog((TextView) v));
-        pillButton(app, "Export settings backup (no private keys)", false, v -> exportBackup());
-        pillButton(app, "Export encrypted backup (password)", false,
+        // 4.5 GUIDE & HELP — the one place for videos, checklist, help
+        sectionTitle(root, Logic.SETTINGS_GROUPS[4]);
+        LinearLayout guideSet = card(root);
+        guideSet.addView(tv("Config Guide", 17, Ui.TEXT, true));
+        guideSet.addView(tv("Videos play inside the app, no internet needed. "
+                + "Every phone needs its own free config — never share a .conf.",
+                13.5f, Ui.MUTED, false));
+        pillButton(guideSet, "▶  Watch config video (1:29)", true,
+                v -> playGuideVideo(R.raw.config_guide, "Get your free config"));
+        pillButton(guideSet, "▶  Watch app tour A–Z (1:59)", false,
+                v -> playGuideVideo(R.raw.app_tour, "Aegis VPN tour A–Z"));
+        pillButton(guideSet, "Open step-by-step checklist", false, v -> showGuide());
+        divider(guideSet);
+        pillButton(guideSet, "Protocol & security — how Aegis protects you", false,
+                v -> protocolInfo());
+        pillButton(guideSet, "Help & FAQ", false, v -> showHelp());
+
+        // 4.6 ACCOUNT & DEVICE
+        sectionTitle(root, Logic.SETTINGS_GROUPS[5]);
+        LinearLayout acct = card(root);
+        acct.addView(tv("This phone", 17, Ui.TEXT, true));
+        acct.addView(tv("Device ID: " + deviceId() + "\nServers saved: "
+                + store.list().size() + "\nNo account, no ads, no tracking — "
+                + "profiles and keys stay only on this phone. Each phone gets "
+                + "its own ID and its own free config; never share a .conf.",
+                13.5f, Ui.MUTED, false));
+        pillButton(acct, "Copy profile name: " + deviceId(), true, v -> copyDeviceId());
+        divider(acct);
+        pillButton(acct, "Export settings backup (no private keys)", false, v -> exportBackup());
+        pillButton(acct, "Export encrypted backup (password)", false,
                 v -> exportEncryptedBackup());
-        pillButton(app, "Import settings backup", false, v -> pickFile("application/json", REQ_BACKUP));
-        divider(app);
-        switchRow(app, Ui.IconView.BOLT, "Update notifications",
+        pillButton(acct, "Import settings backup", false,
+                v -> pickFile("application/json", REQ_BACKUP));
+
+        // 4.7 UPDATES
+        sectionTitle(root, Logic.SETTINGS_GROUPS[6]);
+        LinearLayout upd = card(root);
+        switchRow(upd, Ui.IconView.BOLT, "Update notifications",
                 "Daily background check — told as soon as a new version is published",
                 UpdateChecker.notificationsOn(this), on -> {
                     UpdateChecker.setNotificationsOn(this, on);
@@ -1302,23 +1303,20 @@ public final class MainActivity extends Activity {
                     }
                     toast("Update notifications " + (on ? "ON" : "OFF"));
                 });
-        pillButton(app, "Check for updates now", false, v -> checkUpdate());
-        pillButton(app, "Get your free config (guided setup)", false, v -> protonGuide());
-        TextView devId = tv("This phone's ID: " + deviceId()
-                + "\nEach phone gets its own ID and its own free config. "
-                + "Never share a .conf file or private key.",
-                13, Ui.MUTED, false);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
-        dlp.setMargins(dp(4), dp(12), dp(4), 0);
-        app.addView(devId, dlp);
-        pillButton(app, "Help & FAQ", false, v -> showHelp());
-        pillButton(app, "About Aegis VPN", false, v -> showAbout());
+        pillButton(upd, "Check for updates now", true, v -> checkUpdate());
+        pillButton(upd, "What's new — changelog", false, v -> showChangelog());
+
+        // 4.8 ABOUT
+        sectionTitle(root, Logic.SETTINGS_GROUPS[7]);
+        LinearLayout about = card(root);
+        pillButton(about, "About Aegis VPN", false, v -> showAbout());
+        pillButton(about, "Diagnostics report — view + share", false, v -> diagnostics());
         TextView ver = tv("Aegis VPN v" + VERSION + "  •  WireGuard  •  No ads, no tracking",
                 12.5f, Ui.FAINT, false);
         ver.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
-        vlp.setMargins(0, dp(18), 0, 0);
-        root.addView(ver, vlp);
+        vlp.setMargins(0, dp(14), 0, 0);
+        about.addView(ver, vlp);
         return scroll;
     }
 
@@ -1770,7 +1768,7 @@ public final class MainActivity extends Activity {
             return;
         }
         toast("Finding the fastest server…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             java.util.concurrent.ConcurrentHashMap<String, Long> results =
                     new java.util.concurrent.ConcurrentHashMap<>();
             java.util.concurrent.CountDownLatch latch =
@@ -1906,7 +1904,7 @@ public final class MainActivity extends Activity {
 
     private void readMultiple(List<Uri> uris) {
         toast("Reading " + uris.size() + " file(s)…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             List<String[]> items = new ArrayList<>(); // filename, conf or null, error
             for (Uri uri : uris) {
                 String name = displayName(uri);
@@ -1930,7 +1928,7 @@ public final class MainActivity extends Activity {
     private interface TextCb { void onText(String t); }
 
     private void readText(Uri uri, TextCb cb) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             try (InputStream in = getContentResolver().openInputStream(uri);
                  BufferedReader r = new BufferedReader(
                          new InputStreamReader(in, StandardCharsets.UTF_8))) {
@@ -1948,7 +1946,7 @@ public final class MainActivity extends Activity {
     }
 
     private void decodeQr(Uri uri) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             Bitmap bmp = null;
             try {
               try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -2404,7 +2402,7 @@ public final class MainActivity extends Activity {
 
     private void splitTunnelDialog(ProfileStore.Profile p, boolean inverse) {
         toast("Loading app list…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             PackageManager pm = getPackageManager();
             Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
             List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
@@ -2792,7 +2790,7 @@ public final class MainActivity extends Activity {
     // ---------------- checks & tests ----------------
     private void checkIp() {
         ipValue.setText("Checking…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             ui.post(() -> {
                 if (info.error != null) {
@@ -2818,7 +2816,7 @@ public final class MainActivity extends Activity {
         }
         ksResult.setTextColor(Ui.MUTED);
         ksResult.setText("Step 1: checking public IP…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             ui.post(() -> {
                 if (info.error != null) {
@@ -2853,7 +2851,7 @@ public final class MainActivity extends Activity {
         ksResult.setText("Step 2: simulating sudden drop…\nStep 3: trying to reach the internet…");
         AppLog.log(this, "Kill switch test: simulating drop");
         ctl.simulateDrop();
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             try { Thread.sleep(2500); } catch (InterruptedException ignored) { }
             NetCheck.IpInfo info = NetCheck.publicIp();
             long ping = NetCheck.pingMs();
@@ -2900,7 +2898,7 @@ public final class MainActivity extends Activity {
 
     private void leakCheck() {
         leakResult.setText("Checking…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             String dns = NetCheck.dnsResolver();
             ProfileStore.Profile p = store.byId(store.activeId());
@@ -2928,7 +2926,7 @@ public final class MainActivity extends Activity {
 
     private void speedTest() {
         speedResult.setText("Testing ping, then downloading ~10 MB…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             long ping = NetCheck.pingMs();
             double mbps = NetCheck.downloadMbps(10_000_000);
             ui.post(() -> {
@@ -3049,7 +3047,7 @@ public final class MainActivity extends Activity {
     }
     private void fullReport() {
         leakResult.setText("Building full privacy report…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             NetCheck.IpInfo info = NetCheck.publicIp();
             String dns = NetCheck.dnsResolver();
             long ping = NetCheck.pingMs();
@@ -3137,7 +3135,7 @@ public final class MainActivity extends Activity {
             dialog().setTitle("Encrypted backup").setView(box)
                     .setPositiveButton("Decrypt & import", (d, w) -> {
                         String pw = in.getText().toString();
-                        Executors.newSingleThreadExecutor().execute(() -> {
+                        BG.execute(() -> {
                             try {
                                 String plain = Logic.decryptBackup(json, pw);
                                 ui.post(() -> importBackup(plain));
@@ -3566,7 +3564,7 @@ public final class MainActivity extends Activity {
     }
     private void importZip(Uri uri) {
         toast("Reading ZIP…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             List<String[]> items = new ArrayList<>();
             try (InputStream in = getContentResolver().openInputStream(uri);
                  java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(in)) {
@@ -3637,7 +3635,7 @@ public final class MainActivity extends Activity {
         AlertDialog d = dialog().setTitle("Ping history — " + p.name).setView(box)
                 .setPositiveButton("Ping now", (dd, w) -> {
                     toast("Pinging " + p.name + "…");
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    BG.execute(() -> {
                         long ms = pingProfile(p);
                         savePing(p, ms);
                         ui.post(() -> {
@@ -3687,7 +3685,7 @@ public final class MainActivity extends Activity {
                         toast("Use at least 6 characters");
                         return;
                     }
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    BG.execute(() -> {
                         try {
                             String enc = Logic.encryptBackup(
                                     settingsBackupJson(), pw);
@@ -3706,7 +3704,7 @@ public final class MainActivity extends Activity {
     /** Manual check (Settings): always answers, even if version skipped. */
     private void checkUpdate() {
         toast("Checking GitHub for updates…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             UpdateChecker.Release rel = UpdateChecker.fetch(this);
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -3735,7 +3733,7 @@ public final class MainActivity extends Activity {
         if (!fromNotification && !Logic.updateCheckDue(
                 UpdateChecker.lastCheckMs(this), System.currentTimeMillis()))
             return;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             UpdateChecker.Release rel = UpdateChecker.fetch(this);
             if (rel == null) return;
             int decision = Logic.updateDecision(VERSION, rel.tag,
@@ -3757,46 +3755,85 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(10), dp(22), dp(6));
+        box.setPadding(dp(24), dp(26), dp(24), dp(20));
         box.setGravity(Gravity.CENTER_HORIZONTAL);
+        // logo in a soft ring disc
+        FrameLayout disc = new FrameLayout(this);
+        disc.setBackground(Ui.outlined(this, Ui.CARD2, 40));
         Ui.LogoView logo = new Ui.LogoView(this);
-        box.addView(logo, new LinearLayout.LayoutParams(dp(76), dp(76)));
-        TextView title = tv("Update available", 24, Ui.TEXT, true);
+        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(dp(58), dp(58));
+        llp.gravity = Gravity.CENTER;
+        disc.addView(logo, llp);
+        box.addView(disc, new LinearLayout.LayoutParams(dp(88), dp(88)));
+        TextView title = tv("Update available", 25, Ui.TEXT, true);
         title.setGravity(Gravity.CENTER);
+        title.setLetterSpacing(0.01f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
-        tlp.setMargins(0, dp(12), 0, 0);
+        tlp.setMargins(0, dp(18), 0, 0);
         box.addView(title, tlp);
-        TextView sub = tv("Aegis VPN " + rel.tag + "  •  you have v" + VERSION
-                + (rel.apkSize > 0 ? "\nDownload size: " + Logic.formatUpdateBytes(rel.apkSize) : ""),
-                15, Ui.ACCENT, true);
-        sub.setGravity(Gravity.CENTER);
-        box.addView(sub);
+        TextView pill = tv("Aegis VPN " + rel.tag + "  ·  you have v" + VERSION
+                + (rel.apkSize > 0 ? "\n" + Logic.formatUpdateBytes(rel.apkSize) + " download" : ""),
+                13, Ui.ACCENT, true);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(14), dp(7), dp(14), dp(7));
+        pill.setBackground(Ui.rounded(this, Ui.CARD2, 20));
+        LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(-2, -2);
+        plp2.gravity = Gravity.CENTER_HORIZONTAL;
+        plp2.setMargins(0, dp(12), 0, 0);
+        box.addView(pill, plp2);
         String notes = rel.body == null ? "" : rel.body.trim();
         if (notes.length() > 1600) notes = notes.substring(0, 1600) + "…";
+        LinearLayout notesCard = new LinearLayout(this);
+        notesCard.setOrientation(LinearLayout.VERTICAL);
+        notesCard.setBackground(Ui.outlined(this, Ui.CARD, 16));
+        notesCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        TextView notesHead = tv("WHAT'S NEW", 11, Ui.FAINT, true);
+        notesHead.setLetterSpacing(0.14f);
+        notesCard.addView(notesHead);
         TextView body = tv(notes.isEmpty()
                 ? "A new version was published. Your profiles and settings stay."
                 : notes, 14, Ui.MUTED, false);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
-        blp.setMargins(0, dp(14), 0, dp(6));
-        box.addView(body, blp);
+        blp.setMargins(0, dp(8), 0, 0);
+        notesCard.addView(body, blp);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
+        nlp.setMargins(0, dp(18), 0, dp(4));
+        box.addView(notesCard, nlp);
         scroll.addView(box);
-        AlertDialog.Builder b = dialog().setView(scroll)
-                .setPositiveButton(rel.hasApk() ? "Update now" : "Open release",
-                        (d, w) -> {
-                            if (rel.hasApk()) startUpdateDownload(rel);
-                            else {
-                                try { startActivity(new Intent(Intent.ACTION_VIEW,
-                                        Uri.parse(rel.pageUrl))); }
-                                catch (Exception e) { toast(e.getMessage()); }
-                            }
-                        })
-                .setNeutralButton("Later", null)
-                .setNegativeButton("Skip this version", (d, w) -> {
-                    UpdateChecker.skip(this, rel.tag);
-                    toast("Skipped " + rel.tag + " — manual check still shows it");
-                });
-        AlertDialog d = b.create();
+        AlertDialog d = dialog().setView(scroll).create();
         d.setOnDismissListener(dd -> updateBoxShowing = false);
+        // actions inside the box: primary full-width, Later/Skip quiet row
+        pillButton(box, rel.hasApk() ? "Update now" : "Open release", true, v -> {
+            d.dismiss();
+            if (rel.hasApk()) startUpdateDownload(rel);
+            else {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(rel.pageUrl))); }
+                catch (Exception e) { toast(e.getMessage()); }
+            }
+        });
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        TextView later = tv("Later", 14.5f, Ui.MUTED, true);
+        later.setGravity(Gravity.CENTER);
+        later.setPadding(dp(18), dp(13), dp(18), dp(13));
+        later.setClickable(true);
+        later.setOnClickListener(v -> { haptic(v); d.dismiss(); });
+        TextView skip = tv("Skip this version", 14.5f, Ui.MUTED, true);
+        skip.setGravity(Gravity.CENTER);
+        skip.setPadding(dp(18), dp(13), dp(18), dp(13));
+        skip.setClickable(true);
+        skip.setOnClickListener(v -> {
+            haptic(v);
+            UpdateChecker.skip(this, rel.tag);
+            toast("Skipped " + rel.tag + " — manual check still shows it");
+            d.dismiss();
+        });
+        row.addView(later);
+        row.addView(skip);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.setMargins(0, dp(6), 0, 0);
+        box.addView(row, rlp);
         d.show();
         if (d.getWindow() != null) {
             d.getWindow().setLayout(
@@ -3839,7 +3876,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", (dd, w) -> UpdateChecker.cancelDownload())
                 .setCancelable(false).create();
         d.show();
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG.execute(() -> {
             java.io.File apk = UpdateChecker.download(this, rel, (done, total) ->
                     ui.post(() -> {
                         int pc = total > 0 ? (int) (done * 100 / total) : 0;

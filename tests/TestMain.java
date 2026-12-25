@@ -519,6 +519,26 @@ public final class TestMain {
         float[] back=Logic.animTransformAt(Logic.ANIM_SLIDE,0f,-1);
         check(back[1]<0,"slide direction flips for back navigation");
         check(Logic.CHANGELOG.contains("v1.9.2"),"changelog v1.9.2");
+        // v1.9.3 diagram-first organisation
+        check(Logic.NAV_TABS.length==4 && Logic.NAV_TABS[0].equals("Home")
+                && Logic.NAV_TABS[3].equals("Settings"),"nav serial Home..Settings");
+        check(Logic.SETTINGS_GROUPS.length==8
+                && Logic.SETTINGS_GROUPS[0].equals("CONNECTION")
+                && Logic.SETTINGS_GROUPS[4].equals("GUIDE & HELP")
+                && Logic.SETTINGS_GROUPS[7].equals("ABOUT"),
+                "settings 8 serial groups diagram order");
+        java.util.Set<String> seen=new java.util.HashSet<>();
+        boolean unique=true;
+        for(String g:Logic.SETTINGS_GROUPS) if(!seen.add(g)) unique=false;
+        for(String g:Logic.TOOLS_SECTIONS) if(!seen.add(g)) unique=false;
+        check(unique,"no duplicate/scattered section names");
+        check(Logic.TOOLS_SECTIONS[0].equals("KILL SWITCH PROOF")
+                && Logic.TOOLS_SECTIONS[3].equals("CONNECTION LOG"),
+                "tools serial proof..log");
+        check(Logic.CHANGELOG.contains("v1.9.3"),"changelog v1.9.3");
+        check(!Logic.redactLog("ip 203.0.113.8 key ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd").contains("203.0"),"log redacts IP");
+        check(!Logic.redactLog("k ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd").contains("ABCDEFGHIJ"),"log redacts key-like token");
+        check(Logic.redactLog("connected Singapore").equals("connected Singapore"),"log keeps normal text");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

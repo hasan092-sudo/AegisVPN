@@ -90,6 +90,11 @@ public final class Ui {
         driftSpeed = Math.max(0, Math.min(2, prefs.getInt("drift_speed", 1)));
         batterySaver = prefs.getBoolean("battery_saver", false);
     }
+    static int blend(int a, int b, float t) {
+        return Color.rgb((int) (Color.red(a) + (Color.red(b) - Color.red(a)) * t),
+                (int) (Color.green(a) + (Color.green(b) - Color.green(a)) * t),
+                (int) (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
+    }
     static int withAlpha(int color, int alpha) {
         return (alpha << 24) | (color & 0xFFFFFF);
     }
@@ -318,8 +323,8 @@ public final class Ui {
 
     public static GradientDrawable outlined(Context c, int fill, int radiusDp) {
         float d = c.getResources().getDisplayMetrics().density;
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(fill);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{blend(fill, 0xFFFFFFFF, dark ? 0.05f : 0.0f), fill});
         g.setCornerRadius(radiusDp * radiusFactor * d);
         g.setStroke(Math.max(1, (int) d), STROKE);
         return g;
@@ -327,9 +332,10 @@ public final class Ui {
 
     public static GradientDrawable glassCard(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(withAlpha(CARD, cardAlpha));
-        g.setCornerRadius(18 * radiusFactor * d);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{withAlpha(blend(CARD, 0xFFFFFFFF, dark ? 0.055f : 0.0f), cardAlpha),
+                        withAlpha(CARD, cardAlpha)});
+        g.setCornerRadius(20 * radiusFactor * d);
         g.setStroke(Math.max(1, (int) d), STROKE);
         return g;
     }
@@ -359,56 +365,22 @@ public final class Ui {
         return "VPN";
     }
 
-    /** Obsidian background: layered aurora + dotted world map + vignette.
-     *  Paints/dots cached (no per-frame allocation); static when the user
-     *  removed animations; pauses off-screen for battery. */
+    /** Premium background v1.9.3: quiet layered depth — deep vertical
+     *  gradient, one soft aurora wash from the top (accent2 -> accent,
+     *  very low alpha), faint concentric arcs upper-right, diagonal
+     *  sheen, gentle vignette. No dotted map, no blobs: restraint is
+     *  what reads professional (Mullvad/Proton lesson). Cached paints,
+     *  drift pauses off-screen / reduced-motion / battery saver. */
     public static final class BgView extends View {
         private float phase = 0f;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float[] dots; // x,y,alpha triples, rebuilt on size change
-        private int cachedW = -1, cachedH = -1;
-        public BgView(Context c) {
-            super(c);
-            band.setStyle(Paint.Style.STROKE);
-            band.setStrokeCap(Paint.Cap.ROUND);
-        }
-        private static final float[][] LAND = {
-            {0.16f,0.30f,0.13f,0.16f},{0.24f,0.62f,0.07f,0.17f},
-            {0.47f,0.26f,0.07f,0.11f},{0.52f,0.55f,0.09f,0.19f},
-            {0.68f,0.30f,0.17f,0.17f},{0.78f,0.55f,0.06f,0.10f},
-            {0.86f,0.74f,0.07f,0.09f}};
-        private void buildDots(int w, int h) {
-            cachedW = w; cachedH = h;
-            float mapW = w * 1.04f, mapH = mapW * 0.46f, ox = -w * 0.02f, oy = h * 0.11f;
-            float step = mapW / 46f;
-            java.util.ArrayList<Float> out = new java.util.ArrayList<>();
-            for (float y = 0; y < mapH; y += step)
-                for (float x = 0; x < mapW; x += step) {
-                    float nx = x / mapW, ny = y / mapH;
-                    for (float[] b : LAND) {
-                        float dx = (nx - b[0]) / b[2], dy = (ny - b[1]) / b[3];
-                        if (dx * dx + dy * dy < 1f) {
-                            out.add(ox + x); out.add(oy + y);
-                            out.add((dark ? 34f : 30f) * (1f - ny * 0.55f));
-                            out.add(step * 0.14f);
-                            break;
-                        }
-                    }
-                }
-            dots = new float[out.size()];
-            for (int i = 0; i < out.size(); i++) dots[i] = out.get(i);
-        }
+        public BgView(Context c) { super(c); }
         @Override public boolean isOpaque() { return true; }
         @Override protected void onDraw(Canvas cv) {
             int w = getWidth(), h = getHeight();
-            // v1.9.1: dot/glow drawing leaves paint alpha low; without this
-            // reset the base gradient rect is translucent on later frames
-            // and the screen underneath bleeds through (guide overlay bug).
-            p.setAlpha(255); p.setColor(0xFFFFFFFF);
-            if (w != cachedW || h != cachedH) buildDots(w, h);
-            p.setShader(new LinearGradient(0, 0, w * 0.4f, h, BG2, BG, Shader.TileMode.CLAMP));
-            p.setStyle(Paint.Style.FILL);
+            p.setAlpha(255); p.setColor(0xFFFFFFFF); p.setStyle(Paint.Style.FILL);
+            // base: deep top -> darker bottom, slight diagonal
+            p.setShader(new LinearGradient(0, 0, w * 0.55f, h, BG2, BG, Shader.TileMode.CLAMP));
             cv.drawRect(0, 0, w, h, p);
             p.setShader(null);
             boolean still = !animOn(getContext())
@@ -416,33 +388,40 @@ public final class Ui {
                     || batterySaver;
             if (!still) {
                 float[] driftFactors = {0.45f, 1f, 2.1f};
-                phase += 0.008f * Logic.animDriftFactor(animStyle(getContext()))
+                phase += 0.006f * Logic.animDriftFactor(animStyle(getContext()))
                         * driftFactors[driftSpeed];
             }
-            float ax = (float) Math.sin(phase) * w * 0.08f;
-            float ay = (float) Math.cos(phase * 0.8f) * h * 0.025f;
-            glow(cv, w * 0.50f + ax, h * 0.02f + ay, w * 0.85f, ACCENT2, dark ? 16 : 8);
-            glow(cv, w * 0.88f - ax, h * 0.20f - ay, w * 0.55f, ACCENT, dark ? 8 : 5);
-            
-            if (dots != null) {
-                int mr = Color.red(MUTED), mg = Color.green(MUTED), mb = Color.blue(MUTED);
-                for (int i = 0; i < dots.length; i += 4) {
-                    p.setColor(Color.argb((int) dots[i + 2], mr, mg, mb));
-                    cv.drawCircle(dots[i], dots[i + 1], dots[i + 3], p);
-                }
+            float ax = (float) Math.sin(phase) * w * 0.05f;
+            // aurora wash: two overlapping soft glows, top only
+            glow(cv, w * 0.28f + ax, -h * 0.06f, w * 0.95f, ACCENT2, dark ? 30 : 16);
+            glow(cv, w * 0.78f - ax, -h * 0.02f, w * 0.80f, ACCENT, dark ? 22 : 12);
+            // concentric arcs, upper-right, hairline faint
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, w * 0.0016f));
+            for (int i = 0; i < 4; i++) {
+                float r = w * (0.34f + i * 0.17f);
+                p.setColor(Color.argb(dark ? 26 - i * 5 : 30 - i * 6,
+                        Color.red(ACCENT2), Color.green(ACCENT2), Color.blue(ACCENT2)));
+                cv.drawCircle(w * 1.02f, -h * 0.04f, r, p);
             }
-            // vignette: depth without loudness
-            p.setAlpha(255);
-            p.setShader(new RadialGradient(w / 2f, h * 0.42f, Math.max(w, h) * 0.85f,
+            // diagonal sheen band, barely there
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(0, h * 0.30f, w, h * 0.62f,
                     Color.TRANSPARENT,
-                    Color.argb(dark ? 70 : 26, 0, 0, 0), Shader.TileMode.CLAMP));
-            cv.drawRect(0, 0, w, h, p);
+                    Color.argb(dark ? 10 : 14, 255, 255, 255), Shader.TileMode.CLAMP));
+            cv.drawRect(0, h * 0.30f, w, h * 0.62f, p);
+            p.setShader(null);
+            // bottom fade to pure BG so nav sits clean
+            p.setShader(new LinearGradient(0, h * 0.78f, 0, h,
+                    Color.TRANSPARENT, BG, Shader.TileMode.CLAMP));
+            cv.drawRect(0, h * 0.78f, w, h, p);
             p.setShader(null);
             if (!still && isShown() && getWindowVisibility() == View.VISIBLE)
                 postInvalidateDelayed(90);
         }
         private void glow(Canvas cv, float x, float y, float r, int color, int alpha) {
             int c = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
+            p.setStyle(Paint.Style.FILL);
             p.setShader(new RadialGradient(x, y, r, c, Color.TRANSPARENT, Shader.TileMode.CLAMP));
             cv.drawCircle(x, y, r, p);
             p.setShader(null);
@@ -579,7 +558,11 @@ public final class Ui {
             p.setColor(Color.argb(dark ? 70 : 90, 255, 255, 255));
             if (!dark) p.setColor(STROKE);
             cv.drawCircle(cx, cy, discR - dp(1), p);
-            drawLogo(cv, cx, cy, discR * 1.18f, dark);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, dp(1)));
+            p.setColor(Color.argb(dark ? 42 : 60, Color.red(main), Color.green(main), Color.blue(main)));
+            cv.drawCircle(cx, cy, discR - dp(9), p);
+            drawLogo(cv, cx, cy, discR * 1.06f, dark);
             if (state == PAUSED) { // pause bars over the mark, unambiguous
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(Color.argb(dark ? 235 : 245, Color.red(AMBER),
@@ -614,7 +597,7 @@ public final class Ui {
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setColor(color);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(1.9f * u);
+            p.setStrokeWidth(1.75f * u);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
             Path path = new Path();

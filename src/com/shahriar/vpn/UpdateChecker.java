@@ -209,6 +209,14 @@ public final class UpdateChecker {
      *  notes carry a SHA-256, the hash. Returns file or null. */
     public static File download(Context c, Release rel, Progress progress) {
         downloadCancelled = false;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            File f = downloadOnce(c, rel, progress);
+            if (f != null || downloadCancelled) return f;
+            try { Thread.sleep(1200); } catch (InterruptedException e) { return null; }
+        }
+        return null;
+    }
+    private static File downloadOnce(Context c, Release rel, Progress progress) {
         File out = apkFile(c, rel);
         if (out.exists() && rel.apkSize > 0 && out.length() == rel.apkSize
                 && hashOk(out, rel)) {

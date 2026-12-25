@@ -554,4 +554,12 @@ ok - every style transform settles to identity
 ok - preview transform = actual entrance transform
 ok - slide direction flips for back navigation
 ok - changelog v1.9.2
-ALL 556 TESTS PASSED
+ok - nav serial Home..Settings
+ok - settings 8 serial groups diagram order
+ok - no duplicate/scattered section names
+ok - tools serial proof..log
+ok - changelog v1.9.3
+ok - log redacts IP
+ok - log redacts key-like token
+ok - log keeps normal text
+ALL 564 TESTS PASSED

@@ -837,7 +837,7 @@ public final class Logic {
     public static final float[] UI_RADIUS = {1.0f, 1.0f, 1.1f, 1.25f, 1.1f, 1.3f, 1.35f, 0.7f, 1.6f, 0.35f, 0.9f, 0.8f};
     public static final int[] UI_CARD_ALPHA = {255, 255, 255, 255, 255, 255, 255, 255, 175, 255, 235, 255};
     public static final int[][][] UI_PALETTES = {
-            { {0xFF07090F, 0xFF0B0E16, 0xFF10141F, 0xFF171C2A, 0xFF232A3D, 0xFFF4F6FA, 0xFFA3ABC0, 0xFF8E97AF, 0xFF2EE6A8, 0xFF8B7CFF, 0xFFFF6473, 0xFFF2B84B, 0xFF04120C, 0xFF0D1019}, {0xFFF5F6F9, 0xFFECEEF4, 0xFFFFFFFF, 0xFFEFF1F7, 0xFFDCE1EC, 0xFF10131C, 0xFF576176, 0xFF626C82, 0xFF047857, 0xFF6D5DF6, 0xFFC22E44, 0xFF8F620E, 0xFFFFFFFF, 0xFFFFFFFF} }, // Aegis
+            { {0xFF05070D, 0xFF0A0F1A, 0xFF0E1420, 0xFF16202F, 0xFF223047, 0xFFF5F7FB, 0xFFA7B2C6, 0xFF8B98B0, 0xFF2EE6A8, 0xFF22C8E5, 0xFFFF6473, 0xFFF2B84B, 0xFF04120C, 0xFF0D1019}, {0xFFF5F6F9, 0xFFECEEF4, 0xFFFFFFFF, 0xFFEFF1F7, 0xFFDCE1EC, 0xFF10131C, 0xFF576176, 0xFF626C82, 0xFF047857, 0xFF0369A1, 0xFFC22E44, 0xFF8F620E, 0xFFFFFFFF, 0xFFFFFFFF} }, // Aegis
             { {0xFF030612, 0xFF060B1E, 0xFF0A1128, 0xFF111A38, 0xFF1E2A52, 0xFFEDF1FF, 0xFFA8B4D8, 0xFF8D9BC4, 0xFF5EA8FF, 0xFF9D7BFF, 0xFFFF6B7A, 0xFFF5C04E, 0xFF03122B, 0xFF050A1A}, {0xFFEEF2FB, 0xFFE2E9F7, 0xFFFFFFFF, 0xFFE8EEFA, 0xFFCBD8F0, 0xFF0B1430, 0xFF4A5A80, 0xFF55688F, 0xFF1D5FD1, 0xFF6A3DF0, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Midnight
             { {0xFF04120C, 0xFF071A12, 0xFF0A241A, 0xFF10301F, 0xFF1C4630, 0xFFEDFAF2, 0xFFA5C9B4, 0xFF8AB09A, 0xFF34E39A, 0xFF2DD4BF, 0xFFFF6B7A, 0xFFF2C14E, 0xFF03170E, 0xFF05160E}, {0xFFEFF8F2, 0xFFE0F0E6, 0xFFFFFFFF, 0xFFE6F4EB, 0xFFCBE6D4, 0xFF0A2116, 0xFF466354, 0xFF51705F, 0xFF047857, 0xFF0F766E, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Emerald
             { {0xFF0D0718, 0xFF150B26, 0xFF1C1033, 0xFF271847, 0xFF3A2666, 0xFFF3EEFF, 0xFFBCAEE0, 0xFFA08CC8, 0xFFA78BFA, 0xFFE879F9, 0xFFFF6B8A, 0xFFF5C04E, 0xFF180A33, 0xFF100822}, {0xFFF4F0FC, 0xFFE9E1F8, 0xFFFFFFFF, 0xFFEFE9FB, 0xFFDACFF2, 0xFF1D1038, 0xFF5A4A82, 0xFF66548F, 0xFF6D28D9, 0xFFA21CAF, 0xFFC22E44, 0xFF8A5A08, 0xFFFFFFFF, 0xFFFFFFFF} }, // Violet
@@ -1085,8 +1085,36 @@ public final class Logic {
     public static boolean updateCheckDue(long lastCheckMs, long nowMs) {
         return lastCheckMs <= 0 || nowMs - lastCheckMs >= 6L * 3600_000L;
     }
+    /** Sanitise a log line: strip IPs and key-like long tokens. */
+    public static String redactLog(String s) {
+        if (s == null) return "";
+        String out = s.replaceAll("\\b\\d{1,3}(\\.\\d{1,3}){3}\\b", "[ip]");
+        out = out.replaceAll("[A-Za-z0-9+/=_-]{32,}", "[redacted]");
+        return out;
+    }
+    // ---- v1.9.3 diagram-first organisation (app-diagram.md) ----
+    /** Bottom navigation, serial. */
+    public static final String[] NAV_TABS = {"Home", "Servers", "Tools", "Settings"};
+    /** Settings groups, serial top-to-bottom. Every setting lives in
+     *  exactly one group; MainActivity renders headers from this array. */
+    public static final String[] SETTINGS_GROUPS = {
+        "CONNECTION", "PROTECTION", "AUTOMATION", "APPEARANCE & MOTION",
+        "GUIDE & HELP", "ACCOUNT & DEVICE", "UPDATES", "ABOUT"};
+    /** Tools sections, serial: proof first, then measure, then records. */
+    public static final String[] TOOLS_SECTIONS = {
+        "KILL SWITCH PROOF", "LEAK & SPEED", "DATA USAGE", "CONNECTION LOG"};
     public static final String CHANGELOG =
-            "v1.9.2 — Animation/UI styles fixed system-wide (one central "
+            "v1.9.3 — New premium visual layer: layered aurora background (no "
+            + "cheap dotted map), cohesive cyan-mint brand, gradient "
+            + "surfaces, refined hero/nav/icons/typography, big premium "
+            + "update box. Diagram-first reorganisation: everything was scattered, "
+            + "now one serial map (Home / Servers / Tools / Settings). "
+            + "Settings in 8 serial groups — Connection, Protection, "
+            + "Automation, Appearance & Motion, Guide & Help, Account & "
+            + "Device, Updates, About. Guide/videos, Device ID, Theme, "
+            + "Custom DNS and updates each live in exactly one place; "
+            + "duplicates removed.\n\n"
+            + "v1.9.2 — Animation/UI styles fixed system-wide (one central "
             + "motion+theme engine, Smooth + Aegis pinned defaults, "
             + "preview = actual, Cancel really cancels, style changes "
             + "keep your tab). Update system: big update box on launch, "
