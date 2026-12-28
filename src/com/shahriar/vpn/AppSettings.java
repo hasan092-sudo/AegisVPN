@@ -40,6 +40,12 @@ public final class AppSettings {
         return (i >= 0 && i < DNS_VALUES.length) ? DNS_VALUES[i] : "";
     }
     public String customDns(){return prefs.getString("custom_dns","");}
+    /** Ad/tracker blocking, ON by default (Shahriar, 2026-12-28:
+     *  ads inside other apps showed while the VPN was on). */
+    public boolean adBlock() { return prefs.getBoolean("ad_block", true); }
+    public void setAdBlock(boolean b) {
+        prefs.edit().putBoolean("ad_block", b).apply();
+    }
     public void setCustomDns(String v){prefs.edit().putString("custom_dns",v==null?"":v.trim()).apply();}
     public int animStyle(){return Logic.clampAnimStyle(prefs.getInt("anim_style",Logic.ANIM_SMOOTH));}
     public void setAnimStyle(int s){prefs.edit().putInt("anim_style",Logic.clampAnimStyle(s)).apply();}
@@ -168,15 +174,13 @@ public final class AppSettings {
         int m = mtu();
         if (m == 0 && autoMtu() && Logic.configValue(conf, "MTU") == null)
             m = 1420; // WireGuard standard for a 1500 path, profile silent
-        String dns = dnsValue();
         String profileDns = Logic.configValue(conf, "DNS");
-        if (dns.isEmpty() && (profileDns == null || profileDns.isEmpty()))
-            dns = "1.1.1.1, 1.0.0.1"; // fast resolver, always through tunnel
-        String effectiveDns = dns.isEmpty() ? profileDns : dns;
-        if (lanBypass() && Logic.dnsListHasPrivate(effectiveDns))
+        String dns = Logic.effectiveDns(adBlock(), dnsValue(), profileDns);
+        if (lanBypass() && Logic.dnsListHasPrivate(dns))
             // Private resolver (10/8, 172.16/12, 192.168/16, CGNAT, ULA…)
-            // is LAN-bypassed and would leak/fail: use tunnel DNS.
-            dns = "1.1.1.1, 1.0.0.1";
+            // is LAN-bypassed and would leak/fail: use tunnel DNS
+            // (ad-blocking pair while ad-block is on).
+            dns = adBlock() ? Logic.ADGUARD_DNS : "1.1.1.1, 1.0.0.1";
         return Logic.applySettings(conf, dns, m, ka, lanBypass(), blockIpv6());
     }
 

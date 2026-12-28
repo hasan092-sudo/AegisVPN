@@ -878,7 +878,28 @@ public final class TestMain {
             catch (java.io.IOException e2) { threw=true; }
             check(threw, "bounded read overflow throws");
         } catch (Exception e3) { check(false, "bounded read exception "+e3); }
-        check(Logic.CHANGELOG.startsWith("v1.9.7"), "changelog top v1.9.7");
+        check(Logic.isAdBlockingDns("94.140.14.14, 94.140.15.15"), "adguard pair ad-blocking");
+        check(Logic.isAdBlockingDns("94.140.14.15"), "adguard family ad-blocking");
+        check(!Logic.isAdBlockingDns("94.140.14.14, 1.1.1.1"), "mixed dns not ad-blocking");
+        check(!Logic.isAdBlockingDns("1.1.1.1"), "cloudflare not ad-blocking");
+        check(!Logic.isAdBlockingDns(""), "empty dns not ad-blocking");
+        check(!Logic.isAdBlockingDns(null), "null dns not ad-blocking");
+        check(Logic.ADGUARD_DNS.equals(Logic.effectiveDns(true, "", "10.2.0.1")),
+                "adblock on overrides profile dns");
+        check(Logic.ADGUARD_DNS.equals(Logic.effectiveDns(true, "1.1.1.1, 1.0.0.1", "10.2.0.1")),
+                "adblock on overrides preset dns");
+        check(Logic.ADGUARD_DNS.equals(Logic.effectiveDns(true, "8.8.8.8", null)),
+                "adblock on overrides custom dns");
+        check(Logic.ADGUARD_FAMILY_DNS.equals(Logic.effectiveDns(true,
+                Logic.ADGUARD_FAMILY_DNS, "10.2.0.1")),
+                "adblock on keeps family choice");
+        check("1.1.1.1, 1.0.0.1".equals(Logic.effectiveDns(false, "", null)),
+                "adblock off fallback dns");
+        check("10.2.0.1".equals(Logic.effectiveDns(false, "", "10.2.0.1")),
+                "adblock off profile dns");
+        check("8.8.8.8".equals(Logic.effectiveDns(false, "8.8.8.8", "10.2.0.1")),
+                "adblock off chosen dns");
+        check(Logic.CHANGELOG.startsWith("v1.9.8"), "changelog top v1.9.8");
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
 }

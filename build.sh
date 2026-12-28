@@ -7,7 +7,7 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$HOME/workspace/toolchain/android-sdk
 BT=$SDK/build-tools/35.0.0
 AJAR=$SDK/platforms/android-34/android.jar
-VER=1.9.7; CODE=21
+VER=1.9.8; CODE=22
 OUT=../AegisVPN-v$VER.apk
 
 # Version truth must agree everywhere before building: MainActivity

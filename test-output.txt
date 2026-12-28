@@ -948,5 +948,18 @@ ok - extract labelled sha
 ok - extract sha no substring filename
 ok - bounded read ok
 ok - bounded read overflow throws
-ok - changelog top v1.9.7
-ALL 951 TESTS PASSED
+ok - adguard pair ad-blocking
+ok - adguard family ad-blocking
+ok - mixed dns not ad-blocking
+ok - cloudflare not ad-blocking
+ok - empty dns not ad-blocking
+ok - null dns not ad-blocking
+ok - adblock on overrides profile dns
+ok - adblock on overrides preset dns
+ok - adblock on overrides custom dns
+ok - adblock on keeps family choice
+ok - adblock off fallback dns
+ok - adblock off profile dns
+ok - adblock off chosen dns
+ok - changelog top v1.9.8
+ALL 964 TESTS PASSED

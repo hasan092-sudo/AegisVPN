@@ -72,7 +72,7 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_VPN = 1, REQ_FILE = 2, REQ_QR = 3, REQ_LOCK = 4, REQ_BACKUP = 7, REQ_FILES = 8, REQ_QR_CAM = 9, REQ_ZIP = 10;
-    public static final String VERSION = "1.9.7";
+    public static final String VERSION = "1.9.8";
     private static final int[] TAB_ICONS = {
             Ui.IconView.HOME, Ui.IconView.GLOBE, Ui.IconView.SHIELD, Ui.IconView.GEAR};
 
@@ -1493,6 +1493,42 @@ public final class MainActivity extends Activity {
         // 4.1 CONNECTION
         sectionTitle(root, Logic.SETTINGS_GROUPS[0]);
         LinearLayout set = card(root);
+        switchRow(set, Ui.IconView.SHIELD, "Block ads & trackers",
+                "ON by default. Forces AdGuard ad-blocking DNS through "
+                + "the tunnel, so ad domains inside other apps stop "
+                + "loading. Honest limit: ads served from the same "
+                + "domain as the content (YouTube, Facebook) and apps "
+                + "with their own encrypted DNS can still show ads.",
+                settings.adBlock(), on -> {
+                    settings.setAdBlock(on);
+                    syncDnsButtons();
+                    AppLog.log(this, "Ad-block " + (on ? "ON" : "OFF"));
+                    toast("Ad-block " + (on ? "ON" : "OFF")
+                            + " — applies on next connect");
+                });
+        String pdns = privateDnsWarning();
+        if (!pdns.isEmpty()) {
+            LinearLayout.LayoutParams pdlp =
+                    new LinearLayout.LayoutParams(-1, -2);
+            pdlp.setMargins(dp(4), dp(8), dp(4), 0);
+            set.addView(tv(pdns, 13.5f, Ui.AMBER, true), pdlp);
+            pillButton(set, "Open Private DNS settings", false, v -> {
+                try {
+                    startActivity(new android.content.Intent(
+                            "android.settings.PRIVATE_DNS_SETTINGS"));
+                } catch (Exception e) {
+                    try {
+                        startActivity(new android.content.Intent(
+                                android.provider.Settings
+                                        .ACTION_WIRELESS_SETTINGS));
+                    } catch (Exception e2) {
+                        toast("Open Settings > Network > Private DNS "
+                                + "and set it to Automatic");
+                    }
+                }
+            });
+        }
+        divider(set);
         dnsBtn = pillButton(set, dnsButtonLabel(), false, v ->
                 dialog().setTitle("Choose DNS")
                         .setSingleChoiceItems(AppSettings.DNS_NAMES,
@@ -1928,17 +1964,39 @@ public final class MainActivity extends Activity {
         return "Custom DNS: " + (settings.customDns().isEmpty()
                 ? "off" : settings.customDns());
     }
+    /** Android Private DNS with a named provider bypasses the
+     *  tunnel's DNS entirely, so ad-blocking (and DNS leak
+     *  protection) silently stops working. Warn, never hide it. */
+    private String privateDnsWarning() {
+        try {
+            String mode = android.provider.Settings.Global.getString(
+                    getContentResolver(), "private_dns_mode");
+            if ("hostname".equals(mode)) {
+                String host = android.provider.Settings.Global.getString(
+                        getContentResolver(), "private_dns_specifier");
+                return "Warning: Android Private DNS is set to "
+                        + (host == null || host.isEmpty() ? "a provider" : host)
+                        + " — it bypasses the VPN's DNS, so ads will NOT "
+                        + "be blocked. Set Private DNS to Automatic.";
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
     private String effectiveDnsText() {
         ProfileStore.Profile active = store.byId(store.activeId());
         String profileDns = active == null ? null
                 : Logic.configValue(active.conf, "DNS");
-        String eff = settings.dnsValue();
-        String source;
-        if (!eff.isEmpty()) source = settings.customDns().isEmpty()
-                ? "preset" : "custom";
-        else if (profileDns != null && !profileDns.isEmpty()) {
-            eff = profileDns; source = "profile";
-        } else { eff = "1.1.1.1, 1.0.0.1"; source = "fallback (profile has none)"; }
+        String eff = Logic.effectiveDns(settings.adBlock(),
+                settings.dnsValue(), profileDns);
+        String source = settings.adBlock()
+                ? (Logic.isAdBlockingDns(settings.dnsValue())
+                        ? "ad-block, your AdGuard choice"
+                        : "ad-block ON — overrides other DNS")
+                : (!settings.customDns().isEmpty() ? "custom"
+                        : settings.dnsIndex() > 0 ? "preset"
+                        : profileDns != null && !profileDns.isEmpty()
+                                ? "profile" : "fallback");
         return "Effective DNS on next connect: " + eff + " (" + source + ")"
                 + (ctl.isTunnelUp() ? "\nCurrent tunnel keeps its DNS until reconnect." : "");
     }
@@ -5125,6 +5183,7 @@ public final class MainActivity extends Activity {
             + ",\"custom_dns\":\"" + settings.customDns()
                     .replace("\\", "").replace("\"", "") + "\""
             + ",\"mtu\":" + settings.mtu() + ",\"keepalive\":" + settings.keepalive()
+            + ",\"ad_block\":" + settings.adBlock()
             + ",\"lan_bypass\":" + settings.lanBypass() + ",\"block_ipv6\":" + settings.blockIpv6()
             + ",\"auto_mtu\":" + settings.autoMtu() + ",\"auto_failover\":" + settings.autoFailover()
             + ",\"start_on_boot\":" + settings.startOnBoot() + ",\"auto_wifi\":" + settings.autoWifi()
@@ -5226,6 +5285,10 @@ public final class MainActivity extends Activity {
                     + " → " + tmo + " min"
                     + (tmo > settings.appLockTimeoutMin()
                             ? " (lock stays open longer)" : ""));
+        if (o.has("ad_block") && !o.optBoolean("ad_block", true)
+                && settings.adBlock())
+            w.add("Ad-blocking will be turned OFF — ads inside apps "
+                    + "will show again");
         if (o.has("custom_dns")) {
             String cd = o.optString("custom_dns", "");
             if (!cd.equals(settings.customDns()))
@@ -5347,6 +5410,10 @@ public final class MainActivity extends Activity {
                     applied.add(cd.isEmpty() ? "Custom DNS cleared"
                             : "Custom DNS");
                 } else skipped.add("custom_dns (invalid)");
+            }
+            if (o.has("ad_block")) {
+                settings.setAdBlock(o.optBoolean("ad_block", true));
+                applied.add("Ad-block");
             }
             if ((iv = intField(o, "mtu", skipped)) != null) {
                 settings.setMtu(iv); applied.add("MTU");

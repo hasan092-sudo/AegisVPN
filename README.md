@@ -20,7 +20,7 @@ no analytics, no traffic logging.
   connect/disconnect action, Quick Settings tile, home-screen widget,
   app shortcuts, local data-usage history with 7-day graph, connection
   history log, theme choice (system/dark/light), DNS choice incl.
-  AdGuard ad/tracker-blocking DNS, MTU, persistent keepalive, LAN
+  Block ads & trackers switch (ON by default — forces AdGuard ad-blocking DNS through the tunnel over profile/preset/custom DNS, with an Android Private DNS bypass warning; same-domain ads like YouTube/Facebook and apps with their own encrypted DNS can still show), MTU, persistent keepalive, LAN
   bypass, IPv6 leak block, split tunneling (exclude apps),
   auto-connect on untrusted Wi-Fi + trusted list, auto-reconnect on
   network change, IP + DNS leak check, speed/ping test.

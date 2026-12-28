@@ -397,6 +397,39 @@ public final class Logic {
      * Apply user settings to a profile config at connect time.
      * dns/mtu/keepalive null or <=0 means "keep profile value".
      */
+    /** AdGuard DNS pair used when ad-blocking is on. */
+    public static final String ADGUARD_DNS = "94.140.14.14, 94.140.15.15";
+    public static final String ADGUARD_FAMILY_DNS = "94.140.14.15, 94.140.15.16";
+
+    /** True when every resolver in the list is an AdGuard ad-blocking
+     *  resolver. A mixed list (AdGuard + Cloudflare) lets the system
+     *  ask the non-blocking resolver, so ads slip through: not safe. */
+    public static boolean isAdBlockingDns(String dns) {
+        if (dns == null || dns.trim().isEmpty()) return false;
+        for (String part : dns.split(",")) {
+            String ip = part.trim();
+            if (!ip.equals("94.140.14.14") && !ip.equals("94.140.15.15")
+                    && !ip.equals("94.140.14.15") && !ip.equals("94.140.15.16"))
+                return false;
+        }
+        return true;
+    }
+
+    /** DNS that must reach the tunnel. Ad-block ON (the default)
+     *  forces AdGuard over profile/preset/custom non-blocking DNS —
+     *  previously the default was the profile/Cloudflare DNS, so
+     *  in-app ads were never blocked unless AdGuard was hand-picked. */
+    public static String effectiveDns(boolean adBlock, String chosenDns,
+                                      String profileDns) {
+        String dns = chosenDns == null ? "" : chosenDns.trim();
+        if (adBlock)
+            return isAdBlockingDns(dns) ? dns : ADGUARD_DNS;
+        if (!dns.isEmpty()) return dns;
+        if (profileDns != null && !profileDns.trim().isEmpty())
+            return profileDns.trim();
+        return "1.1.1.1, 1.0.0.1";
+    }
+
     public static String applySettings(String conf, String dns, int mtu, int keepalive,
                                        boolean lanBypass, boolean blockIpv6) {
         String out = conf;
@@ -1986,7 +2019,16 @@ public final class Logic {
                 glass < 0 ? -1 : Math.max(60, Math.min(255, glass))};
     }
     public static final String CHANGELOG =
-            "v1.9.7 — Update and misc hardening: update downloads are "
+            "v1.9.8 — Ads inside other apps now blocked by default: "
+            + "new Block ads & trackers switch (ON from the start) forces "
+            + "AdGuard ad-blocking DNS through the tunnel over profile, "
+            + "preset and custom DNS, so in-app ad domains stop resolving. "
+            + "Settings warns when Android Private DNS is set to a named "
+            + "provider, which bypasses tunnel DNS. Honest limit: ads "
+            + "served from the same domain as the content itself (e.g. "
+            + "YouTube/Facebook) and apps using their own encrypted DNS "
+            + "can still show ads — no VPN can remove those.\n\n"
+            + "v1.9.7 — Update and misc hardening: update downloads are "
             + "size-capped, time-bounded, HTTPS/GitHub-only and can "
             + "never race each other or splice a wrong file; the "
             + "SHA-256 must match exactly; a downloaded update is "

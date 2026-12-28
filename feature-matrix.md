@@ -28,7 +28,7 @@ the user's own free config.
 | Import ZIP of configs | — | ✓ | — | — | — | — | — | — | ✓ | — → added v1.9 | real |
 | Export profile QR / copy config | — | — | — | — | — | — | — | — | ✓ | ✓ (warned) | real |
 | Custom DNS | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ | real |
-| Ad/tracker-blocking DNS | ✓(NetShield P) | ✓ | ✓ | — | ✓ | ✓ | ✓ | — | — | ✓ AdGuard preset | real (DNS) |
+| Ad/tracker-blocking DNS | ✓(NetShield P) | ✓ | ✓ | — | ✓ | ✓ | ✓ | — | — | ✓ default-ON ad-block switch forcing AdGuard DNS + Private DNS bypass warning | real (DNS; same-domain/own-DoH ads remain) |
 | Malware-blocking DNS preset | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | — | — | — → added v1.9 | real (DNS) |
 | Family/adult-filter DNS preset | — | ✓ | — | — | — | ✓ | — | — | — | — → added v1.9 | real (DNS) |
 | LAN bypass / local network access | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | real |
